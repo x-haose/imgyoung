@@ -32,8 +32,8 @@ type signedURLResponse struct {
 }
 
 // HandleImageSignedURL 为一张私有图签发有时效的访问链接;普通用户只可为自己的图签发(他人图一律 404)。
-// @Description: 签发不改任何状态,链接到期自然失效;签名只覆盖图片 ID 与到期时刻,已发出的链接无法单独收回,
-// 要在到期前让它失效只能删除图片。
+// @Description: 签发不改任何状态,签名覆盖图片 ID、签名代次与到期时刻,链接到期自然失效;
+// 切换私有开关会递增签名代次,使此前签发的链接全部失效。
 func (h *Handlers) HandleImageSignedURL(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.sessionPrincipal(r)
 	if !ok {
@@ -43,7 +43,9 @@ func (h *Handlers) HandleImageSignedURL(w http.ResponseWriter, r *http.Request) 
 	imageID := chi.URLParam(r, "id")
 	var req signedURLRequest
 	r.Body = http.MaxBytesReader(w, r.Body, userBodyLimit)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil ||
 		req.TTLSeconds < 1 || req.TTLSeconds > maxSignedTTLSeconds {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.SignedURLInvalid,
 			"max", strconv.FormatInt(maxSignedTTLSeconds, 10))

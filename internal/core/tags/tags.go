@@ -175,6 +175,7 @@ func apply(ctx context.Context, q *sqlc.Queries, owner, imageID string, c Change
 }
 
 // AddToNewImage 给刚在同一事务里创建的图片挂标签,供上传落库时使用。
+// @param ctx 控制超时与取消
 // @param q 事务内查询集
 // @param owner 图片属主
 // @param imageID 新建图片的短 ID
@@ -182,4 +183,16 @@ func apply(ctx context.Context, q *sqlc.Queries, owner, imageID string, c Change
 // @return 标签名非法、超过上限或落库失败时的错误
 func AddToNewImage(ctx context.Context, q *sqlc.Queries, owner, imageID string, names []string) error {
 	return apply(ctx, q, owner, imageID, Change{Add: names})
+}
+
+// SetInTx 在调用方给定的事务内整体替换一张图的标签。
+// @Description: 空切片清除全部标签;标签挂在图片属主名下,不存在的标签随之创建。
+// @param ctx 控制超时与取消
+// @param q 事务内查询集
+// @param owner 图片属主
+// @param imageID 目标图片的短 ID
+// @param names 目标标签名
+// @return 标签名非法时为 ErrInvalidName;超过上限时为 ErrTooMany;落库失败时的错误
+func SetInTx(ctx context.Context, q *sqlc.Queries, owner, imageID string, names []string) error {
+	return apply(ctx, q, owner, imageID, Change{Set: &names})
 }

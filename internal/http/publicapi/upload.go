@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/x-haose/imgyoung/internal/core/channel"
+	"github.com/x-haose/imgyoung/internal/core/tags"
 	"github.com/x-haose/imgyoung/internal/core/upload"
 	"github.com/x-haose/imgyoung/internal/http/httpx"
 	"github.com/x-haose/imgyoung/internal/http/middleware"
@@ -92,6 +93,10 @@ func (h *Handlers) serveUpload(w http.ResponseWriter, r *http.Request, userID st
 		h.writePrivacyInvalid(w)
 		return
 	}
+	normTags, ok := h.parseUploadTags(w, form.tags)
+	if !ok {
+		return
+	}
 
 	h.runUpload(w, r, set, form.data, upload.Options{
 		UserID:         userID,
@@ -102,14 +107,41 @@ func (h *Handlers) serveUpload(w http.ResponseWriter, r *http.Request, userID st
 		TTL:            ttl,
 		TTLSet:         ttlSet,
 		Private:        priv.private,
+		Tags:           normTags,
 	}, priv.signedTTL)
 }
 
-// multipartOverhead 上传请求体在文件之外的余量:multipart 边界、各段头与 exif_policy / ttl / private 等短字段。
+// parseUploadTags 校验并归一上传请求携带的标签;失败时已写出 400 响应。
+// @param w 响应写入器
+// @param raw 原始标签名列表
+// @return 归一去重后的标签名
+// @return 是否通过校验
+func (h *Handlers) parseUploadTags(w http.ResponseWriter, raw []string) ([]string, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	norm, err := tags.Normalize(raw)
+	if err != nil {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.TagInvalid,
+			"max", strconv.Itoa(tags.MaxNameRunes))
+		return nil, false
+	}
+	if len(norm) > tags.MaxPerImage {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.TagTooMany,
+			"max", strconv.Itoa(tags.MaxPerImage))
+		return nil, false
+	}
+	return norm, true
+}
+
+// multipartOverhead 上传请求体在文件之外的余量:multipart 边界、各段头与 exif_policy / ttl / private / tags 等短字段。
 const multipartOverhead = 64 << 10
 
-// maxFieldBytes 单个短字段(exif_policy / ttl / private / signed_ttl)的字节上限。
+// maxFieldBytes 单个短字段(exif_policy / ttl / private / signed_ttl / tags)的字节上限。
 const maxFieldBytes = 1 << 10
+
+// maxTagParts 单次表单允许携带的 tags 段硬上限,防海量重复段耗尽内存。
+const maxTagParts = 128
 
 // 上传表单的读取错误,由 writeReadError 翻译成状态码。
 var (
@@ -120,18 +152,19 @@ var (
 
 // uploadForm 从 multipart 请求体读出的上传表单。
 type uploadForm struct {
-	hasFile    bool   // 是否读到了带文件名的 file 段
-	fileName   string // file 段的文件名
-	data       []byte // file 段的完整字节
-	exifPolicy string // exif_policy 字段;空表示未指定
-	ttl        string // ttl 字段;空表示未指定
-	private    string // private 字段;空表示未指定
-	signedTTL  string // signed_ttl 字段;空表示未指定
+	hasFile    bool     // 是否读到了带文件名的 file 段
+	fileName   string   // file 段的文件名
+	data       []byte   // file 段的完整字节
+	exifPolicy string   // exif_policy 字段;空表示未指定
+	ttl        string   // ttl 字段;空表示未指定
+	private    string   // private 字段;空表示未指定
+	signedTTL  string   // signed_ttl 字段;空表示未指定
+	tags       []string // tags 字段列表;空表示未指定
 }
 
 // readUploadForm 流式读取 multipart 上传表单:file 段直接读进内存,不落临时文件。
 // @Description: 单图上限只约束 file 段本身;请求体整体以单图上限加 multipartOverhead 为界,挡住超大请求体。
-// 只认第一个带文件名的 file 段与 exif_policy、ttl、private、signed_ttl 四个短字段,其余段跳过不读。
+// 只认第一个带文件名的 file 段与 exif_policy、ttl、private、signed_ttl、tags 短字段,其余段跳过不读。
 // @param maxFile 单图字节上限
 // @return 上传表单
 // @return errFileTooLarge 或 *http.MaxBytesError(超限)、errNoFile、errFieldTooLong 或 multipart 格式错误
@@ -181,6 +214,15 @@ func (f *uploadForm) readPart(part *multipart.Part, maxFile int64) error {
 		f.private, err = readField(part)
 	case "signed_ttl":
 		f.signedTTL, err = readField(part)
+	case "tags":
+		var raw string
+		if raw, err = readField(part); err != nil {
+			return err
+		}
+		if len(f.tags) >= maxTagParts {
+			return tags.ErrTooMany
+		}
+		f.tags = append(f.tags, raw)
 	default:
 		// 不认识的段不读,字节仍计入请求体上限。
 	}
@@ -293,6 +335,9 @@ func (h *Handlers) writeReadError(w http.ResponseWriter, set config.Settings, er
 	case errors.Is(err, errFieldTooLong):
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.UploadFieldTooLong,
 			"max", strconv.Itoa(maxFieldBytes))
+	case errors.Is(err, tags.ErrTooMany):
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.TagTooMany,
+			"max", strconv.Itoa(tags.MaxPerImage))
 	default:
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.UploadNoFile)
 	}

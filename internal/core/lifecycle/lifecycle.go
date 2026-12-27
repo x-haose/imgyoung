@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/x-haose/imgyoung/internal/core/tags"
 	"github.com/x-haose/imgyoung/internal/infra/config"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 )
@@ -77,9 +78,10 @@ func (s *Sweeper) Run(ctx context.Context, wait func(context.Context) bool) {
 	}
 }
 
-// SweepOnce 一轮清理:回收到期引用 → 物理删已过宽限的物理图 → 冷图打标 → 回收超期幂等键。
+// SweepOnce 一轮清理:回收到期引用 → 物理删已过宽限的物理图 → 冷图打标 → 回收超期幂等键 → 回收超期审计日志 → 回收孤儿标签。
 // @Description: 每轮各处理至多 sweepBatch 条,积压留待下一轮追赶(不在单轮内长循环)。
-// @return 扫描查询失败时的错误(单条删除失败只告警、不中断本轮)
+// @param ctx 控制超时与取消
+// @return 扫描或清理查询失败时的错误(单条删除失败只告警、不中断本轮)
 func (s *Sweeper) SweepOnce(ctx context.Context) error {
 	if err := s.expireImages(ctx); err != nil {
 		return err
@@ -93,7 +95,25 @@ func (s *Sweeper) SweepOnce(ctx context.Context) error {
 	if err := s.expireIdempotencyKeys(ctx); err != nil {
 		return err
 	}
-	return s.expireAuditLog(ctx)
+	if err := s.expireAuditLog(ctx); err != nil {
+		return err
+	}
+	return s.expireOrphanTags(ctx)
+}
+
+// expireOrphanTags 清理没有任何图片引用的孤儿标签。
+// @Description: 图片删除与标签替换只解除关联行,无引用的 tags 行在此统一回收。
+// @param ctx 控制超时与取消
+// @return 删除失败时的错误
+func (s *Sweeper) expireOrphanTags(ctx context.Context) error {
+	n, err := s.cfg.Queries.DeleteOrphanTags(ctx)
+	if err != nil {
+		return fmt.Errorf("回收孤儿标签: %w", err)
+	}
+	if n > 0 {
+		s.cfg.Logger.Info("孤儿标签回收", "count", n)
+	}
+	return nil
 }
 
 // expireAuditLog 回收超过保留期的审计日志;保留期为零表示永久保留,不删。
@@ -192,15 +212,16 @@ type ImagePatch struct {
 	TTL           *time.Duration // 新的有效时长,从现在起算并记为该图的时长;0 表示改为永久
 	CleanupExempt *bool          // 清理豁免;无论方向都摘掉待清理标签
 	Private       *bool          // 私有图开关
+	Tags          *[]string      // 整体替换的标签列表;nil 表示不改标签
 }
 
-// UpdateImage 在单事务内修改一条引用的有效期、清理豁免与私有开关,任一项失败整次回滚。
+// UpdateImage 在单事务内修改一条引用的有效期、清理豁免、私有开关与标签,任一项失败整次回滚。
 // @Description: 已到期的引用不再改有效期,判断与修改在同一条 UPDATE 里完成。豁免开关无论方向都摘
 // pending_cleanup:置豁免即裁决保留,取消豁免交下轮冷图扫描重判。
 // @param ctx 控制超时与取消
 // @param imageID 目标引用短 ID
 // @param patch 修改项
-// @return ErrImageNotFound / ErrImageExpired 或基础设施错误
+// @return ErrImageNotFound / ErrImageExpired / tags.ErrInvalidName / tags.ErrTooMany 或基础设施错误
 func (s *Sweeper) UpdateImage(ctx context.Context, imageID string, patch ImagePatch) error {
 	tx, err := s.cfg.Conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -218,10 +239,32 @@ func (s *Sweeper) UpdateImage(ctx context.Context, imageID string, patch ImagePa
 	if err := setImageFlags(ctx, q, imageID, patch); err != nil {
 		return err
 	}
+	if patch.Tags != nil {
+		if err := setImageTags(ctx, q, imageID, *patch.Tags); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交引用修改: %w", err)
 	}
 	return nil
+}
+
+// setImageTags 在事务内整体替换一条引用的标签。
+// @param ctx 控制超时与取消
+// @param q 事务内查询集
+// @param imageID 目标引用短 ID
+// @param names 目标标签名列表
+// @return 引用不存在时的 ErrImageNotFound;标签校验或落库失败时的错误
+func setImageTags(ctx context.Context, q *sqlc.Queries, imageID string, names []string) error {
+	owner, err := q.GetImageOwner(ctx, imageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrImageNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("查询引用归属: %w", err)
+	}
+	return tags.SetInTx(ctx, q, owner, imageID, names)
 }
 
 // setImageFlags 改一条引用的清理豁免与私有开关。

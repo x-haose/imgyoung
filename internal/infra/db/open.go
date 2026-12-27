@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	// 注册 modernc 纯 Go SQLite 驱动(driver 名 "sqlite",保住 CGO_ENABLED=0)。
@@ -19,7 +20,7 @@ const pragmas = "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=fo
 // DB 元数据库句柄:写与事务走单连接,读走连接池。
 // @Description: SQLite 任一时刻只容一个写者,多连接并发写只会在 busy_timeout 上排队、
 // 到点报 SQLITE_BUSY。写句柄限一条连接,写竞争在 Go 侧排队而不撞库;写事务以
-// BEGIN IMMEDIATE 开启,先读后写的事务不会在升级写锁时失败。读句柄不限连接数,
+// BEGIN IMMEDIATE 开启,先读后写的事务不会在升级写锁时失败。读句柄按 CPU 核数限定并发与空闲连接上限,
 // WAL 下读不阻塞写。实现 sqlc 的 DBTX:按语句首个关键字把 SELECT 路由到读句柄、
 // 其余路由到写句柄。
 type DB struct {
@@ -42,6 +43,10 @@ func Open(path string) (*DB, error) {
 		_ = write.Close()
 		return nil, err
 	}
+	maxRead := max(4, runtime.GOMAXPROCS(0)*2)
+	idleRead := max(4, runtime.GOMAXPROCS(0))
+	read.SetMaxOpenConns(maxRead)
+	read.SetMaxIdleConns(idleRead)
 	return &DB{write: write, read: read}, nil
 }
 

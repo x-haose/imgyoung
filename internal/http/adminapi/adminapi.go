@@ -58,7 +58,7 @@ type ReplicationKicker interface {
 
 // ImageAdmin 图片的修改与删除入口(由 lifecycle.Sweeper 实现)。
 type ImageAdmin interface {
-	// UpdateImage 在单事务内修改一条引用的有效期与清理豁免;返回 lifecycle.ErrImageNotFound / ErrImageExpired。
+	// UpdateImage 在单事务内修改一条引用的有效期、清理豁免、私有开关与标签。
 	UpdateImage(ctx context.Context, imageID string, patch lifecycle.ImagePatch) error
 	// DeleteImage 立即删除一条引用,级联由清理任务完成。
 	DeleteImage(ctx context.Context, imageID string) error

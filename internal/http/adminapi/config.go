@@ -108,6 +108,7 @@ func (h *Handlers) HandleConfigFull(w http.ResponseWriter, _ *http.Request) {
 // @Description: 请求体为 键 → 新值 的 JSON 对象,只动出现的键;凭证键(cdn_cloudflare_api_token)
 // 传空串表示清除、不传表示不动。未知键与非法取值整体拒绝(400),不做部分生效。
 func (h *Handlers) HandleConfigUpdate(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, userBodyLimit)
 	var patch map[string]json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || len(patch) == 0 {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.SettingsBodyInvalid)

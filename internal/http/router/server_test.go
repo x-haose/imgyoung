@@ -24,6 +24,7 @@ import (
 	"github.com/x-haose/imgyoung/internal/core/channel"
 	"github.com/x-haose/imgyoung/internal/core/lifecycle"
 	"github.com/x-haose/imgyoung/internal/core/referer"
+	"github.com/x-haose/imgyoung/internal/core/tags"
 	"github.com/x-haose/imgyoung/internal/core/testenv"
 	"github.com/x-haose/imgyoung/internal/core/upload"
 	"github.com/x-haose/imgyoung/internal/http/adminapi"
@@ -33,6 +34,7 @@ import (
 	"github.com/x-haose/imgyoung/internal/infra/config"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 	"github.com/x-haose/imgyoung/internal/infra/observability"
+	"github.com/x-haose/imgyoung/internal/infra/signedurl"
 )
 
 // testToken 测试用上传 Token 明文;newTestServer 以其 SHA256 直插一行有效 Token。
@@ -133,6 +135,13 @@ func newTestServer(t *testing.T, mutate func(*testConfig, testEnv)) *httptest.Se
 	if err != nil {
 		t.Fatalf("创建防盗链服务: %v", err)
 	}
+	signer, err := signedurl.New(env.Master)
+	if err != nil {
+		t.Fatalf("创建签名器: %v", err)
+	}
+	sweeper := lifecycle.New(lifecycle.Config{
+		Conn: env.Conn, Queries: env.Queries, Settings: store.Current, Logger: env.Logger,
+	})
 
 	boot, err := config.LoadBootstrap()
 	if err != nil {
@@ -145,16 +154,20 @@ func newTestServer(t *testing.T, mutate func(*testConfig, testEnv)) *httptest.Se
 			Upload:   svc,
 			Settings: store.Current,
 			Activity: lifecycle.NewTracker(env.Conn, env.Queries, func() bool { return false }, env.Logger),
+			Signer:   signer,
 			Logger:   env.Logger,
 		},
 		Admin: adminapi.Config{
 			Admin:    env.Manager,
 			Auth:     authSvc,
+			Images:   sweeper,
+			Tags:     tags.New(env.Conn, env.Queries),
 			Queries:  env.Queries,
 			Audit:    audit.New(env.Queries),
 			Referer:  refererSvc,
 			Settings: store,
 			Boot:     boot,
+			Signer:   signer,
 			Logger:   env.Logger,
 		},
 		Router: router.Config{

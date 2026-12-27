@@ -50,8 +50,10 @@ func toUserInfo(p auth.Principal) userInfo {
 // 归并到反代地址上一起限掉。
 func (h *Handlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, loginBodyLimit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
 	var req loginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := dec.Decode(&req); err != nil {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.InvalidBody)
 		return
 	}
@@ -117,7 +119,9 @@ func (h *Handlers) HandleChangePassword(w http.ResponseWriter, r *http.Request) 
 		NewPassword string `json:"new_password"` // 新明文密码
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, loginBodyLimit)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.InvalidBody)
 		return
 	}

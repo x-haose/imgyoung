@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,30 +15,68 @@ import (
 	"github.com/x-haose/imgyoung/internal/infra/errcode"
 )
 
-// tagItem 当前用户的一个标签及其在用图片数。
+// tagItem 一个在用标签及其关联图片数。
 type tagItem struct {
 	Name       string `json:"name"`        // 标签名
 	ImageCount int64  `json:"image_count"` // 带这个标签的图片数
 }
 
-// HandleTagList 列出当前用户正在使用的标签,按名称排序。
+// HandleTagList 列出正在使用的标签,按名称排序;普通用户只看自己的,管理员默认看全站聚合或按 user_id 查看指定用户。
 func (h *Handlers) HandleTagList(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.sessionPrincipal(r)
 	if !ok {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 		return
 	}
-	rows, err := h.cfg.Queries.ListUserTags(r.Context(), p.UserID)
+	items, err := h.queryTagItems(r.Context(), p.IsAdmin(), p.UserID, r.URL.Query().Get("user_id"))
 	if err != nil {
 		h.cfg.Logger.Error("查询标签列表失败", "err", err)
 		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 		return
 	}
+	httpx.WriteJSON(h.cfg.Logger, w, http.StatusOK, listResponse{Items: items, Total: int64(len(items))})
+}
+
+// queryTagItems 按调用方角色与 user_id 过滤条件查询在用标签及计数。
+// @param ctx 请求上下文
+// @param isAdmin 调用方是否管理员
+// @param actorID 调用方用户 id
+// @param filterUserID 查询参数指定的 user_id;仅管理员生效
+// @return 标签列表
+// @return 查询失败时的错误
+func (h *Handlers) queryTagItems(ctx context.Context, isAdmin bool, actorID, filterUserID string) ([]tagItem, error) {
+	if !isAdmin {
+		return h.listUserTagItems(ctx, actorID)
+	}
+	if filterUserID != "" {
+		return h.listUserTagItems(ctx, filterUserID)
+	}
+	rows, err := h.cfg.Queries.ListAllTags(ctx)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]tagItem, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, tagItem{Name: row.Name, ImageCount: row.ImageCount})
 	}
-	httpx.WriteJSON(h.cfg.Logger, w, http.StatusOK, listResponse{Items: items, Total: int64(len(items))})
+	return items, nil
+}
+
+// listUserTagItems 查询单个用户正在使用的标签列表。
+// @param ctx 请求上下文
+// @param userID 目标用户 id
+// @return 标签列表
+// @return 查询失败时的错误
+func (h *Handlers) listUserTagItems(ctx context.Context, userID string) ([]tagItem, error) {
+	rows, err := h.cfg.Queries.ListUserTags(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]tagItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, tagItem{Name: row.Name, ImageCount: row.ImageCount})
+	}
+	return items, nil
 }
 
 // batchTagsRequest POST /images/batch-tags 的请求体。

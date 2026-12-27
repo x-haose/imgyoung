@@ -116,15 +116,14 @@ func imageItemFrom(row sqlc.GetImageAdminRow) (imageItem, error) {
 	}, nil
 }
 
-// HandleImageList 分页列出图片:普通用户只见自己的,管理员可按用户/Token/时间/关键词过滤。
+// HandleImageList 分页列出图片:普通用户只见自己的,管理员可按用户/Token/时间/私有状态/标签/关键词过滤并按多维度排序。
 func (h *Handlers) HandleImageList(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.sessionPrincipal(r)
 	if !ok {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 		return
 	}
-	q := r.URL.Query()
-	userFilter := q.Get("user_id")
+	userFilter := r.URL.Query().Get("user_id")
 	if !p.IsAdmin() {
 		userFilter = p.UserID
 	}
@@ -133,48 +132,102 @@ func (h *Handlers) HandleImageList(w http.ResponseWriter, r *http.Request) {
 		h.writeQueryError(w, err)
 		return
 	}
-	rows, err := h.cfg.Queries.ListImagesAdmin(r.Context(), sqlc.ListImagesAdminParams{
-		UserID: userFilter, TokenID: f.tokenID, Search: q.Get("search"),
-		Since: f.since, Until: f.until, Exempt: f.exempt, PrivateFilter: -1, Tag: f.tag,
-		PageLimit: f.limit, PageOffset: f.offset,
-	})
+	items, err := h.listImages(r.Context(), userFilter, f)
 	if err != nil {
 		h.cfg.Logger.Error("查询图片列表失败", "err", err)
 		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 		return
 	}
 	total, err := h.cfg.Queries.CountImagesAdmin(r.Context(), sqlc.CountImagesAdminParams{
-		UserID: userFilter, TokenID: f.tokenID, Search: q.Get("search"),
-		Since: f.since, Until: f.until, Exempt: f.exempt, PrivateFilter: -1, Tag: f.tag,
+		UserID: userFilter, TokenID: f.tokenID, Search: f.search,
+		Since: f.since, Until: f.until, Exempt: f.exempt, PrivateFilter: f.privateFilter, Tag: f.tag,
 	})
 	if err != nil {
 		h.cfg.Logger.Error("统计图片总数失败", "err", err)
 		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 		return
 	}
-	items := make([]imageItem, 0, len(rows))
-	for _, row := range rows {
-		item, err := imageItemFrom(sqlc.GetImageAdminRow(row))
-		if err != nil {
-			h.cfg.Logger.Error("翻译图片列表项失败", "id", row.ID, "err", err)
-			httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
-			return
-		}
-		items = append(items, item)
-	}
 	httpx.WriteJSON(h.cfg.Logger, w, http.StatusOK, listResponse{Items: items, Total: total})
 }
 
-// imageFilters 图片列表的分页与过滤条件,已校验。
+// listImages 按排序维度分派图片列表查询并译成响应项。
+// @param ctx 请求上下文
+// @param userFilter 归属用户过滤;空串表示不限
+// @param f 已校验的过滤、排序与分页条件
+// @return 当前页响应项
+// @return 查询或标签列解析失败时的错误
+func (h *Handlers) listImages(ctx context.Context, userFilter string, f imageFilters) ([]imageItem, error) {
+	base := sqlc.ListImagesAdminParams{
+		UserID: userFilter, TokenID: f.tokenID, Search: f.search,
+		Since: f.since, Until: f.until, Exempt: f.exempt, PrivateFilter: f.privateFilter, Tag: f.tag,
+		PageLimit: f.limit, PageOffset: f.offset,
+	}
+	switch f.sort {
+	case "size":
+		rows, err := h.cfg.Queries.ListImagesAdminBySize(ctx, sqlc.ListImagesAdminBySizeParams(base))
+		if err != nil {
+			return nil, err
+		}
+		return mapImageItems(rows, func(r sqlc.ListImagesAdminBySizeRow) sqlc.GetImageAdminRow {
+			return sqlc.GetImageAdminRow(r)
+		})
+	case "access_count":
+		rows, err := h.cfg.Queries.ListImagesAdminByAccess(ctx, sqlc.ListImagesAdminByAccessParams(base))
+		if err != nil {
+			return nil, err
+		}
+		return mapImageItems(rows, func(r sqlc.ListImagesAdminByAccessRow) sqlc.GetImageAdminRow {
+			return sqlc.GetImageAdminRow(r)
+		})
+	case "expire_at":
+		rows, err := h.cfg.Queries.ListImagesAdminByExpiry(ctx, sqlc.ListImagesAdminByExpiryParams(base))
+		if err != nil {
+			return nil, err
+		}
+		return mapImageItems(rows, func(r sqlc.ListImagesAdminByExpiryRow) sqlc.GetImageAdminRow {
+			return sqlc.GetImageAdminRow(r)
+		})
+	default:
+		rows, err := h.cfg.Queries.ListImagesAdmin(ctx, base)
+		if err != nil {
+			return nil, err
+		}
+		return mapImageItems(rows, func(r sqlc.ListImagesAdminRow) sqlc.GetImageAdminRow {
+			return sqlc.GetImageAdminRow(r)
+		})
+	}
+}
+
+// mapImageItems 把同构的图片列表查询行切片译成响应项切片。
+// @param rows 查询结果行
+// @param toRow 行结构到详情行结构的转换器
+// @return 面向前端的响应项切片
+// @return 标签列 JSON 解析失败时的错误
+func mapImageItems[R any](rows []R, toRow func(R) sqlc.GetImageAdminRow) ([]imageItem, error) {
+	items := make([]imageItem, 0, len(rows))
+	for _, row := range rows {
+		item, err := imageItemFrom(toRow(row))
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+// imageFilters 图片列表的分页、过滤与排序条件,已校验。
 type imageFilters struct {
 	limit, offset int64  // 分页
 	tokenID       int64  // 只看来自该 Token 的图;0 表示不限
+	search        string // 已转义 LIKE 通配符的关键词;空串表示不限
 	since, until  string // 上传时间范围 [since, until),UTC 文本;空串表示该端不限
 	exempt        int64  // 1 表示只看已清理豁免的图,0 表示不限
+	privateFilter int64  // -1 表示不限,1 表示只看私有图,0 表示只看公开图
 	tag           string // 只看带这个标签的图;空串表示不限
+	sort          string // 排序维度:空串或 created_at / size / access_count / expire_at
 }
 
-// parseImageFilters 解析图片列表的查询参数;user_id 与 search 不需校验,由调用方直接取用。
+// parseImageFilters 解析图片列表的查询参数。
 // @param r 请求
 // @return 已校验的条件
 // @return 取值非法时的 invalidParam
@@ -196,11 +249,65 @@ func parseImageFilters(r *http.Request) (imageFilters, error) {
 	if err != nil {
 		return imageFilters{}, err
 	}
-	f := imageFilters{limit: limit, offset: offset, tokenID: tokenID, since: since, until: until, tag: q.Get("tag")}
+	privFilter, err := parsePrivateFilter(q.Get("private"))
+	if err != nil {
+		return imageFilters{}, err
+	}
+	sortBy, err := parseImageSort(q.Get("sort"))
+	if err != nil {
+		return imageFilters{}, err
+	}
+	f := imageFilters{
+		limit: limit, offset: offset, tokenID: tokenID, search: escapeLike(q.Get("search")),
+		since: since, until: until, privateFilter: privFilter, tag: q.Get("tag"), sort: sortBy,
+	}
 	if exempt {
 		f.exempt = 1
 	}
 	return f, nil
+}
+
+// parsePrivateFilter 解析 private 查询参数。
+// @param raw 查询参数原文
+// @return -1 表示不限,1 表示只看私有图,0 表示只看公开图
+// @return 取值非法时的 invalidParam
+func parsePrivateFilter(raw string) (int64, error) {
+	switch raw {
+	case "":
+		return -1, nil
+	case "true":
+		return 1, nil
+	case "false":
+		return 0, nil
+	default:
+		return 0, invalidParam("private")
+	}
+}
+
+// parseImageSort 校验图片列表的 sort 查询参数。
+// @param raw 查询参数原文
+// @return 合法排序维度
+// @return 取值非法时的 invalidParam
+func parseImageSort(raw string) (string, error) {
+	switch raw {
+	case "", "created_at", "size", "access_count", "expire_at":
+		return raw, nil
+	default:
+		return "", invalidParam("sort")
+	}
+}
+
+// likeEscaper 转义 SQLite LIKE 子句(ESCAPE '\')里的反斜杠与通配符。
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLike 把搜索词里的 \、%、_ 转义为字面字符,使关键词按字面子串匹配。
+// @param s 原始搜索词
+// @return 转义后的搜索词;空串原样返回
+func escapeLike(s string) string {
+	if s == "" {
+		return ""
+	}
+	return likeEscaper.Replace(s)
 }
 
 // HandleImageGet 图片详情(含副本分布);普通用户只可见自己的(他人图一律 404,不泄露存在性)。
@@ -244,9 +351,9 @@ type imagePatchRequest struct {
 	Tags          *[]string `json:"tags"`           // 整体替换这张图的标签;空数组清除全部标签
 }
 
-// HandleImagePatch 修改单图有效期或清理豁免;普通用户只可改自己的(他人图一律 404)。
+// HandleImagePatch 修改单图有效期、清理豁免、私有开关或标签;普通用户只可改自己的(他人图一律 404)。
 // @Description: 清理豁免是冷图裁决的"保留"语义,属管理员裁决权,普通用户携带该项一律 403,
-// 防止属主自助豁免绕过管理员的冷图回收管道;ttl_hours 对属主开放。
+// 防止属主自助豁免绕过管理员的冷图回收管道;ttl_hours、private 与 tags 对属主开放。
 func (h *Handlers) HandleImagePatch(w http.ResponseWriter, r *http.Request) {
 	p, ok := h.sessionPrincipal(r)
 	if !ok {
@@ -256,7 +363,9 @@ func (h *Handlers) HandleImagePatch(w http.ResponseWriter, r *http.Request) {
 	imageID := chi.URLParam(r, "id")
 	var req imagePatchRequest
 	r.Body = http.MaxBytesReader(w, r.Body, userBodyLimit)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil ||
 		(req.TTLHours == nil && req.CleanupExempt == nil && req.Private == nil && req.Tags == nil) ||
 		(req.TTLHours != nil && (*req.TTLHours < 0 || *req.TTLHours > config.MaxDurationHours)) {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.ImagePatchInvalid,
@@ -307,42 +416,40 @@ func tagErrOrTooMany(err error) error {
 	return tags.ErrTooMany
 }
 
-// applyImagePatch 施加已通过校验的修改:有效期、豁免与私有开关走生命周期服务,标签走标签服务。
-// @Description: 两类修改各自在自己的事务里完成;标签名与个数已在请求校验阶段挡掉,这里只剩图片不存在与落库失败。
+// applyImagePatch 在单事务内施加已通过校验的图片属性与标签修改。
+// @param w 响应写入器
+// @param r 请求
 // @param imageID 目标图片短 ID
 // @param req 已通过校验的修改项
 // @return 全部生效为 true;失败时已写出错误响应
 func (h *Handlers) applyImagePatch(w http.ResponseWriter, r *http.Request, imageID string,
 	req imagePatchRequest) bool {
-	if req.TTLHours != nil || req.CleanupExempt != nil || req.Private != nil {
-		err := h.cfg.Images.UpdateImage(r.Context(), imageID, imagePatchFrom(req))
-		switch {
-		case errors.Is(err, lifecycle.ErrImageExpired):
-			httpx.WriteError(h.cfg.Logger, w, http.StatusConflict, errcode.ImageExpired)
-			return false
-		case errors.Is(err, lifecycle.ErrImageNotFound):
-			httpx.WriteError(h.cfg.Logger, w, http.StatusNotFound, errcode.ImageNotFound)
-			return false
-		case err != nil:
-			h.cfg.Logger.Error("修改图片失败", "id", imageID, "err", err)
-			httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
-			return false
-		}
+	err := h.cfg.Images.UpdateImage(r.Context(), imageID, imagePatchFrom(req))
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, lifecycle.ErrImageExpired):
+		httpx.WriteError(h.cfg.Logger, w, http.StatusConflict, errcode.ImageExpired)
+	case errors.Is(err, lifecycle.ErrImageNotFound), errors.Is(err, tags.ErrImageNotFound):
+		httpx.WriteError(h.cfg.Logger, w, http.StatusNotFound, errcode.ImageNotFound)
+	case errors.Is(err, tags.ErrInvalidName), errors.Is(err, tags.ErrTooMany):
+		h.writeTagError(w, err)
+	default:
+		h.cfg.Logger.Error("修改图片失败", "id", imageID, "err", err)
+		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 	}
-	if req.Tags != nil {
-		if err := h.cfg.Tags.Update(r.Context(), imageID, tags.Change{Set: req.Tags}); err != nil {
-			h.writeTagError(w, err)
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 // imagePatchFrom 把已通过校验的请求体译成领域侧的修改项。
 // @param req 已通过校验的修改项
 // @return 领域侧修改项
 func imagePatchFrom(req imagePatchRequest) lifecycle.ImagePatch {
-	patch := lifecycle.ImagePatch{CleanupExempt: req.CleanupExempt, Private: req.Private}
+	patch := lifecycle.ImagePatch{
+		CleanupExempt: req.CleanupExempt,
+		Private:       req.Private,
+		Tags:          req.Tags,
+	}
 	if req.TTLHours != nil {
 		ttl := time.Duration(*req.TTLHours) * time.Hour
 		patch.TTL = &ttl
@@ -395,13 +502,103 @@ func (h *Handlers) HandleImageDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// batchDeleteMax 单次批量删除的 id 数上限,防单请求长事务霸占单写者。
+// batchDeleteMax 单次批量操作的 id 数上限,防单请求长时间占用写连接。
 const batchDeleteMax = 100
 
-// batchDeleteFailure 批量删除中单张失败的明细:引用短 ID 加上与错误信封同形的失败原因。
+// batchDeleteFailure 批量操作中单张失败的明细:引用短 ID 加上与错误信封同形的失败原因。
 type batchDeleteFailure struct {
 	ID                  string `json:"id"` // 失败的引用短 ID
 	httpx.ErrorResponse        // 失败原因
+}
+
+// batchPatchRequest POST /images/batch-patch 的请求体。
+type batchPatchRequest struct {
+	IDs           []string `json:"ids"`            // 待修改的引用短 ID 集
+	TTLHours      *int64   `json:"ttl_hours"`      // >0 从现在起算新到期并更新时长;0 改永久
+	CleanupExempt *bool    `json:"cleanup_exempt"` // 设置或取消清理豁免(仅管理员)
+	Private       *bool    `json:"private"`        // 设为私有或改回公开
+}
+
+// batchPatchResponse POST /images/batch-patch 的响应体。
+type batchPatchResponse struct {
+	Updated int                  `json:"updated"` // 成功修改张数
+	Failed  []batchDeleteFailure `json:"failed"`  // 失败明细;全部成功时为空数组
+}
+
+// HandleImageBatchPatch 批量修改图片有效期、清理豁免或私有开关:单张失败记入 failed、不中断其余;
+// 他人图一律按不存在处理,cleanup_exempt 仅管理员可携带。
+func (h *Handlers) HandleImageBatchPatch(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.sessionPrincipal(r)
+	if !ok {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
+		return
+	}
+	var req batchPatchRequest
+	r.Body = http.MaxBytesReader(w, r.Body, userBodyLimit)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.InvalidBody)
+		return
+	}
+	if len(req.IDs) == 0 || len(req.IDs) > batchDeleteMax {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.BatchIDsInvalid,
+			"max", strconv.Itoa(batchDeleteMax))
+		return
+	}
+	if (req.TTLHours == nil && req.CleanupExempt == nil && req.Private == nil) ||
+		(req.TTLHours != nil && (*req.TTLHours < 0 || *req.TTLHours > config.MaxDurationHours)) {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.ImagePatchInvalid,
+			"max", strconv.Itoa(config.MaxDurationHours))
+		return
+	}
+	if req.CleanupExempt != nil && !p.IsAdmin() {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusForbidden, errcode.CleanupExemptAdminOnly)
+		return
+	}
+	patchReq := imagePatchRequest{TTLHours: req.TTLHours, CleanupExempt: req.CleanupExempt, Private: req.Private}
+	patch, detail := imagePatchFrom(patchReq), imagePatchDetail(patchReq)
+	resp := batchPatchResponse{Failed: []batchDeleteFailure{}}
+	for _, imageID := range req.IDs {
+		if e := h.patchOneOwned(r.Context(), p.IsAdmin(), p.UserID, imageID, patch, detail); e != nil {
+			resp.Failed = append(resp.Failed, batchDeleteFailure{ID: imageID, ErrorResponse: httpx.ErrorBody(e)})
+			continue
+		}
+		resp.Updated++
+	}
+	httpx.WriteJSON(h.cfg.Logger, w, http.StatusOK, resp)
+}
+
+// patchOneOwned 带归属校验修改一条引用并逐图记录审计。
+// @param ctx 请求上下文
+// @param isAdmin 操作者是否管理员(管理员可改任何人的)
+// @param userID 操作者用户 id
+// @param imageID 目标引用短 ID
+// @param patch 领域侧修改项
+// @param detail 审计说明
+// @return 不可见/不存在、已到期或修改失败时的失败原因;成功为 nil
+func (h *Handlers) patchOneOwned(ctx context.Context, isAdmin bool, userID, imageID string,
+	patch lifecycle.ImagePatch, detail string) *errcode.Error {
+	owner, err := h.cfg.Queries.GetImageOwner(ctx, imageID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !isAdmin && owner != userID) {
+		return errcode.New(errcode.ImageNotFound)
+	}
+	if err != nil {
+		h.cfg.Logger.Error("查询图片归属失败", "id", imageID, "err", err)
+		return errcode.New(errcode.Internal)
+	}
+	switch err := h.cfg.Images.UpdateImage(ctx, imageID, patch); {
+	case err == nil:
+		h.recordAudit(ctx, audit.ActionImageUpdate, imageID, detail)
+		return nil
+	case errors.Is(err, lifecycle.ErrImageExpired):
+		return errcode.New(errcode.ImageExpired)
+	case errors.Is(err, lifecycle.ErrImageNotFound):
+		return errcode.New(errcode.ImageNotFound)
+	default:
+		h.cfg.Logger.Error("修改图片失败", "id", imageID, "err", err)
+		return errcode.New(errcode.Internal)
+	}
 }
 
 // batchDeleteResponse POST /images/batch-delete 的响应体。
