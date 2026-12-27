@@ -32,7 +32,7 @@ export const cleanup = {
   keepSelected: 'Keep {count} selected',
   keepSelectedTitle: 'Keep the {count} selected images?',
   batchKeepDone: 'Kept {done} images',
-  batchKeepPartial: 'Kept {done} images, {failed} failed',
+  batchKeepPartial: 'Kept {done} images, {failed} failed: {error}',
   delete: 'Delete',
   deleteTitle: 'Delete this cold image?',
   deleteDesc:

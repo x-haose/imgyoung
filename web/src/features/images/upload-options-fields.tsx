@@ -1,24 +1,34 @@
+import { useId } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
 import { useMessages } from '@/context/locale-provider'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { parseTags, tagsQueryOptions } from './tags'
 import { type OptionsDraft } from './upload-options'
 
 type UploadOptionsFieldsProps = {
   draft: OptionsDraft
   onChange: (draft: OptionsDraft) => void
-  footnote?: string // 追加在两条档位说明之后的一句话
+  footnote?: string // 追加在档位说明之后的一句话
   showPrivate?: boolean // 是否提供「私有」开关;批量导入不支持
+  showTags?: boolean // 是否内嵌标签输入行;批量导入另有独立标签框
 }
 
-/** 有效期与 EXIF 档位的分段选择区,上传与批量导入共用。 */
+/** 有效期、EXIF 档位与可选私有/标签的选择区,上传与批量导入共用。 */
 export function UploadOptionsFields({
   draft,
   onChange,
   footnote,
   showPrivate = false,
+  showTags = false,
 }: UploadOptionsFieldsProps) {
   const m = useMessages()
+  const tagsId = useId()
+  const listId = useId()
+  const known = useQuery({ ...tagsQueryOptions(), enabled: showTags })
+  const enteredTags = showTags ? parseTags(draft.tags) : []
+
   const ttlHint =
     draft.ttlMode === 'default'
       ? m.images.ttlDefaultHint
@@ -91,6 +101,30 @@ export function UploadOptionsFields({
             </div>
           </>
         )}
+        {showTags && (
+          <>
+            <label htmlFor={tagsId} className='text-sm whitespace-nowrap'>
+              {m.images.tagsRow}
+            </label>
+            <div>
+              <Input
+                id={tagsId}
+                list={listId}
+                value={draft.tags}
+                placeholder={m.images.uploadTagsPlaceholder}
+                className='h-8 bg-background'
+                onChange={(e) => onChange({ ...draft, tags: e.target.value })}
+              />
+              <datalist id={listId}>
+                {(known.data?.items ?? [])
+                  .filter((t) => !enteredTags.includes(t.name))
+                  .map((t) => (
+                    <option key={t.name} value={t.name} />
+                  ))}
+              </datalist>
+            </div>
+          </>
+        )}
       </div>
       <p className='text-xs text-muted-foreground'>
         {hints.join(m.common.sentenceSeparator)}
@@ -100,7 +134,7 @@ export function UploadOptionsFields({
 }
 
 /** 分段单选:一组互斥档位。 */
-function Segmented<T extends string>({
+export function Segmented<T extends string>({
   value,
   options,
   onChange,

@@ -210,11 +210,23 @@ function isHTTPURL(raw: string): boolean {
   }
 }
 
+/** 字段在当前身份模式下是否可见:uniform 显示固定机型与城市,per_image 显示候选国家和地区。 */
+export function isFieldVisible(def: FieldDef, spoofMode: string): boolean {
+  if (def.key === 'spoof_camera' || def.key === 'spoof_city') {
+    return spoofMode === 'uniform'
+  }
+  if (def.key === 'spoof_countries') {
+    return spoofMode === 'per_image'
+  }
+  return true
+}
+
 /** 单个字段的就地校验;合法返回 undefined。 */
 export function validateField(
   def: FieldDef,
   value: FieldValue,
-  m: ConfigMessages
+  m: ConfigMessages,
+  spoofMode?: string
 ): string | undefined {
   switch (def.kind) {
     case 'int': {
@@ -238,6 +250,10 @@ export function validateField(
       const raw = String(value).trim()
       return raw === '' || isHTTPURL(raw) ? undefined : m.urlInvalid
     }
+    case 'catalog':
+      return spoofMode === 'uniform' && String(value).trim() === ''
+        ? m.required
+        : undefined
     default:
       return undefined
   }

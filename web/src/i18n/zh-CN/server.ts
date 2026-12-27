@@ -37,7 +37,7 @@ export const server = {
     token_active: 'Token 仍有效，请先吊销再删除',
     image_not_found: '图片不存在',
     image_patch_invalid:
-      '请求体非法：ttl_hours 须为 0（永久）或不超过 {max} 的正整数，且至少包含一项修改',
+      '请求体非法：ttl_hours 须为 0（永久）或不超过 {max} 的正整数，private 与 cleanup_exempt 须为布尔值，tags 须为字符串数组，且至少包含一项修改',
     cleanup_exempt_admin_only: '清理豁免仅管理员可设置',
     image_expired: '图片已到期，不能再修改有效期',
     batch_ids_invalid: '请求体非法：ids 需为 1 到 {max} 个图片 ID',
@@ -146,11 +146,12 @@ export const server = {
     upload_ttl_invalid:
       'ttl 取值非法（需要 0 到 {max} 的整数秒，或 never 表示永久）',
     upload_too_large: '文件超过大小上限（{max} MB）',
-    upload_field_too_long: 'exif_policy 或 ttl 字段过长（上限 {max} 字节）',
+    upload_field_too_long:
+      '上传表单字段（ttl / exif_policy / private / signed_ttl / tags）过长（上限 {max} 字节）',
     upload_no_file:
       '缺少 file 字段，或请求体不是合法的 multipart/form-data 表单',
     url_body_invalid:
-      '请求体需为 JSON 对象，且只含 url/file_name/exif_policy/ttl 字段',
+      '请求体需为 JSON 对象，且只含 url / file_name / exif_policy / ttl / private / signed_ttl / tags 字段',
     url_required: 'url 不能为空',
     url_scheme: 'url 仅支持 http/https 地址',
     url_blocked: '目标地址不是公网地址，不允许抓取',

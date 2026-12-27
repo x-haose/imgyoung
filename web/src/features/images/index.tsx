@@ -8,18 +8,23 @@ import {
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { t } from '@/i18n'
 import {
+  ArrowUpDown,
   BookOpen,
   CheckSquare,
+  ChevronDown,
+  Copy,
   ImageOff,
   Images as ImagesIcon,
   Import,
   Search,
+  SlidersHorizontal,
   Tags,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { copyText } from '@/lib/clipboard'
 import { errorText } from '@/lib/server-text'
 import { useSession } from '@/lib/session'
 import { cn } from '@/lib/utils'
@@ -28,24 +33,48 @@ import { useServerConfig } from '@/hooks/use-server-config'
 import { Page } from '@/components/layout/page'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { QueryState } from '@/components/query-state'
+import { BatchPatchDialog } from './batch-patch-dialog'
 import { BatchTagsDialog } from './batch-tags-dialog'
 import {
   BATCH_DELETE_MAX,
   batchDeleteImages,
+  copyFormats,
   deleteWarning,
+  type ImageItem,
   imagesQueryKey,
   imagesQueryOptions,
+  shareURL,
   toListParams,
 } from './data'
 import { ImageDetailSheet } from './detail-sheet'
 import { ActiveFilterChips, type FilterPatch, ImageFilters } from './filters'
 import { GridPagination } from './grid-pagination'
 import { ImageCard } from './image-card'
-import { hasFilters, PAGE_SIZE } from './search'
+import {
+  hasFilters,
+  IMAGE_SORTS,
+  type ImageSort,
+  type ImagesSearch,
+  PAGE_SIZE,
+} from './search'
+import { tagsQueryKey } from './tags'
 import { UploadDialog } from './upload-dialog'
 
 const route = getRouteApi('/_authenticated/images/')
@@ -53,7 +82,68 @@ const route = getRouteApi('/_authenticated/images/')
 const gridClass =
   'grid grid-cols-2 gap-4 @xl/content:grid-cols-3 @3xl/content:grid-cols-4 @6xl/content:grid-cols-6'
 
-/** 图片页:缩略卡片网格 + 搜索 / 多维筛选 + 多选批量删除 + 详情抽屉 + 上传对话框。 */
+/** 跨页保存在内存中的已选图片切面。 */
+type SelectedImage = Pick<ImageItem, 'id' | 'url' | 'private'>
+
+function toSummary(img: ImageItem): SelectedImage {
+  return { id: img.id, url: img.url, private: img.private }
+}
+
+/** 仅由过滤条件拼成的签名,不含 page / sort / view,翻页与切换排序不丢跨页勾选。 */
+function buildFilterKey(s: ImagesSearch): string {
+  return JSON.stringify([
+    s.q ?? '',
+    s.user ?? '',
+    s.token,
+    s.since ?? '',
+    s.until ?? '',
+    Boolean(s.exempt),
+    s.private ?? null,
+    s.tag ?? '',
+  ])
+}
+
+/** 计算单点或按住 Shift 区间连选后的新选中集合;达到上限时返回 hitMax。 */
+function applyToggle(
+  prev: ReadonlyMap<string, SelectedImage>,
+  items: ImageItem[],
+  anchorId: string | null,
+  target: ImageItem,
+  shiftKey: boolean
+): { next: Map<string, SelectedImage>; hitMax: boolean } {
+  const next = new Map(prev)
+  const anchorIdx = anchorId ? items.findIndex((i) => i.id === anchorId) : -1
+  const targetIdx = items.findIndex((i) => i.id === target.id)
+  if (shiftKey && anchorIdx !== -1 && targetIdx !== -1) {
+    const [lo, hi] = [
+      Math.min(anchorIdx, targetIdx),
+      Math.max(anchorIdx, targetIdx),
+    ]
+    const shouldSelect = !prev.has(target.id)
+    let hitMax = false
+    for (const img of items.slice(lo, hi + 1)) {
+      if (!shouldSelect) {
+        next.delete(img.id)
+      } else if (!next.has(img.id)) {
+        if (next.size >= BATCH_DELETE_MAX) {
+          hitMax = true
+          break
+        }
+        next.set(img.id, toSummary(img))
+      }
+    }
+    return { next, hitMax }
+  }
+  if (next.has(target.id)) {
+    next.delete(target.id)
+    return { next, hitMax: false }
+  }
+  if (next.size >= BATCH_DELETE_MAX) return { next, hitMax: true }
+  next.set(target.id, toSummary(target))
+  return { next, hitMax: false }
+}
+
+/** 图片页:缩略卡片网格 + 搜索 / 多维筛选 / 排序 + 跨页多选批量操作 + 详情抽屉 + 上传对话框。 */
 export function Images() {
   const m = useMessages()
   const search = route.useSearch()
@@ -76,7 +166,7 @@ export function Images() {
   // 删空末页或手改地址越界时回到最后一页。
   useEffect(() => {
     if (pageCount !== undefined && search.page > pageCount) {
-      navigate({
+      void navigate({
         replace: true,
         search: (prev) => ({
           ...prev,
@@ -86,61 +176,111 @@ export function Images() {
     }
   }, [pageCount, search.page, navigate])
 
-  // 输入框是地址栏 q 的草稿:地址栏变了(后退、清除筛选)草稿跟着重置。
-  const [keyword, setKeyword] = useState(search.q ?? '')
-  const [syncedQ, setSyncedQ] = useState(search.q)
-  if (search.q !== syncedQ) {
-    setSyncedQ(search.q)
-    setKeyword(search.q ?? '')
-  }
   const applyFilter = (patch: FilterPatch & { q?: string }) =>
-    navigate({ search: (prev) => ({ ...prev, ...patch, page: undefined }) })
+    void navigate({
+      search: (prev) => ({ ...prev, ...patch, page: undefined }),
+    })
+  const setSort = (sort: ImageSort) =>
+    void navigate({ search: (prev) => ({ ...prev, sort, page: undefined }) })
   const setPage = (page: number) =>
-    navigate({
+    void navigate({
       search: (prev) => ({ ...prev, page: page === 1 ? undefined : page }),
     })
   const openDetail = (id: string) =>
-    navigate({ search: (prev) => ({ ...prev, view: id }) })
+    void navigate({ search: (prev) => ({ ...prev, view: id }) })
   const closeDetail = () =>
-    navigate({ search: (prev) => ({ ...prev, view: undefined }) })
+    void navigate({ search: (prev) => ({ ...prev, view: undefined }) })
+  const filterByTag = (tag: string) =>
+    void navigate({
+      search: (prev) => ({ ...prev, tag, page: undefined, view: undefined }),
+    })
 
   const [selecting, setSelecting] = useState(false)
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [selected, setSelected] = useState<ReadonlyMap<string, SelectedImage>>(
+    () => new Map()
+  )
+  const [anchorId, setAnchorId] = useState<string | null>(null)
   const [confirmBatch, setConfirmBatch] = useState(false)
   const [tagBatch, setTagBatch] = useState(false)
+  const [patchBatch, setPatchBatch] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
-  // 翻页或改筛选后,勾选的卡片已不在眼前,清空避免误删看不见的图。
-  const listKey = JSON.stringify(params)
-  const [syncedListKey, setSyncedListKey] = useState(listKey)
-  if (listKey !== syncedListKey) {
-    setSyncedListKey(listKey)
-    setSelected(new Set())
+
+  // 仅当过滤条件改变时清空已选集合;翻页与切换排序保留跨页勾选。
+  const filterKey = buildFilterKey(search)
+  const [syncedFilterKey, setSyncedFilterKey] = useState(filterKey)
+  if (filterKey !== syncedFilterKey) {
+    setSyncedFilterKey(filterKey)
+    setSelected(new Map())
+    setAnchorId(null)
+  }
+
+  // 当前页卡片的私有标记或地址更新后(如在详情抽屉里切换私有开关),同步刷新已选摘要。
+  const staleItem = items.find((img) => {
+    const cur = selected.get(img.id)
+    return (
+      cur !== undefined && (cur.private !== img.private || cur.url !== img.url)
+    )
+  })
+  if (staleItem) {
+    const next = new Map(selected)
+    for (const img of items) {
+      if (next.has(img.id)) next.set(img.id, toSummary(img))
+    }
+    setSelected(next)
   }
 
   const exitSelecting = () => {
     setSelecting(false)
-    setSelected(new Set())
+    setSelected(new Map())
+    setAnchorId(null)
   }
-  const toggleSelect = (id: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) {
-        next.delete(id)
-      } else if (next.size >= BATCH_DELETE_MAX) {
-        toast.warning(t(m.images.maxSelect, { max: BATCH_DELETE_MAX }))
-        return prev
-      } else {
-        next.add(id)
+  const toggleSelect = (target: ImageItem, shiftKey: boolean) => {
+    const { next, hitMax } = applyToggle(
+      selected,
+      items,
+      anchorId,
+      target,
+      shiftKey
+    )
+    if (hitMax) toast.warning(t(m.images.maxSelect, { max: BATCH_DELETE_MAX }))
+    setSelected(next)
+    setAnchorId(target.id)
+  }
+  const allPageSelected =
+    items.length > 0 && items.every((i) => selected.has(i.id))
+  const togglePage = () => {
+    const next = new Map(selected)
+    if (allPageSelected) {
+      for (const img of items) next.delete(img.id)
+      setSelected(next)
+      return
+    }
+    let hitMax = false
+    for (const img of items) {
+      if (!next.has(img.id)) {
+        if (next.size >= BATCH_DELETE_MAX) {
+          hitMax = true
+          break
+        }
+        next.set(img.id, toSummary(img))
       }
-      return next
-    })
-  const selectPage = () =>
-    setSelected(new Set(items.slice(0, BATCH_DELETE_MAX).map((i) => i.id)))
+    }
+    if (hitMax) toast.warning(t(m.images.maxSelect, { max: BATCH_DELETE_MAX }))
+    setSelected(next)
+  }
+  const removeSelectedId = (id: string) => {
+    if (!selected.has(id)) return
+    const next = new Map(selected)
+    next.delete(id)
+    setSelected(next)
+  }
 
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+    void queryClient.invalidateQueries({ queryKey: tagsQueryKey })
+  }
   const batch = useMutation({
-    mutationFn: () => batchDeleteImages([...selected]),
+    mutationFn: () => batchDeleteImages([...selected.keys()]),
     onSuccess: (res) => {
       if (res.failed.length > 0) {
         toast.warning(
@@ -159,7 +299,7 @@ export function Images() {
     },
   })
 
-  const filtered = hasFilters(search)
+  const selectedIds = useMemo(() => [...selected.keys()], [selected])
 
   return (
     <Page
@@ -171,46 +311,17 @@ export function Images() {
         </>
       }
       actions={
-        <div className='flex flex-wrap items-center gap-2'>
-          <form
-            className='relative min-w-48 flex-1'
-            onSubmit={(e) => {
-              e.preventDefault()
-              applyFilter({ q: keyword.trim() || undefined })
-            }}
-          >
-            <Search className='pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground' />
-            <Input
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder={m.images.searchPlaceholder}
-              className='w-full ps-8 sm:w-56'
-              aria-label={m.common.search}
-            />
-          </form>
-          <ImageFilters
-            isAdmin={isAdmin}
-            search={search}
-            onChange={applyFilter}
-          />
-          <Button
-            variant={selecting ? 'secondary' : 'outline'}
-            onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
-          >
-            {selecting ? <X /> : <CheckSquare />}
-            {selecting ? m.images.cancelSelect : m.images.select}
-          </Button>
-          <Button variant='outline' asChild>
-            <Link to='/imports' search={{ new: true }}>
-              <Import />
-              {m.imports.entry}
-            </Link>
-          </Button>
-          <Button onClick={() => setUploadOpen(true)}>
-            <Upload />
-            {m.images.upload}
-          </Button>
-        </div>
+        <ImagesToolbar
+          isAdmin={isAdmin}
+          search={search}
+          selecting={selecting}
+          onFilter={applyFilter}
+          onSort={setSort}
+          onToggleSelecting={() =>
+            selecting ? exitSelecting() : setSelecting(true)
+          }
+          onOpenUpload={() => setUploadOpen(true)}
+        />
       }
     >
       <ActiveFilterChips
@@ -222,7 +333,7 @@ export function Images() {
       <QueryState query={list} skeleton={<GridSkeleton />}>
         {items.length === 0 ? (
           <EmptyState
-            filtered={filtered}
+            filtered={hasFilters(search)}
             onUpload={() => setUploadOpen(true)}
             onClear={() =>
               applyFilter({
@@ -232,6 +343,8 @@ export function Images() {
                 since: undefined,
                 until: undefined,
                 exempt: undefined,
+                private: undefined,
+                tag: undefined,
               })
             }
           />
@@ -250,6 +363,7 @@ export function Images() {
                 selected={selected.has(img.id)}
                 onOpen={openDetail}
                 onToggle={toggleSelect}
+                onTagClick={filterByTag}
               />
             ))}
           </div>
@@ -264,35 +378,16 @@ export function Images() {
       </QueryState>
 
       {selecting && (
-        <div className='fixed bottom-6 left-1/2 z-20 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border bg-popover px-4 py-2.5 text-popover-foreground shadow-lg'>
-          <span className='text-sm font-medium tabular-nums'>
-            {t(m.images.selectedCount, { count: selected.size })}
-          </span>
-          <Button variant='ghost' size='sm' onClick={selectPage}>
-            {m.images.selectPage}
-          </Button>
-          <Button
-            variant='outline'
-            size='sm'
-            disabled={selected.size === 0}
-            onClick={() => setTagBatch(true)}
-          >
-            <Tags />
-            {m.images.batchTags}
-          </Button>
-          <Button
-            variant='destructive'
-            size='sm'
-            disabled={selected.size === 0}
-            onClick={() => setConfirmBatch(true)}
-          >
-            <Trash2 />
-            {m.images.batchDelete}
-          </Button>
-          <Button variant='outline' size='sm' onClick={exitSelecting}>
-            {m.common.cancel}
-          </Button>
-        </div>
+        <SelectionBar
+          selected={selected}
+          allPageSelected={allPageSelected}
+          baseURL={config?.base_url}
+          onTogglePage={togglePage}
+          onOpenTags={() => setTagBatch(true)}
+          onOpenPatch={() => setPatchBatch(true)}
+          onOpenDelete={() => setConfirmBatch(true)}
+          onExit={exitSelecting}
+        />
       )}
 
       <ConfirmDialog
@@ -309,7 +404,15 @@ export function Images() {
       <BatchTagsDialog
         open={tagBatch}
         onOpenChange={setTagBatch}
-        ids={[...selected]}
+        ids={selectedIds}
+        onDone={exitSelecting}
+      />
+
+      <BatchPatchDialog
+        open={patchBatch}
+        onOpenChange={setPatchBatch}
+        ids={selectedIds}
+        isAdmin={isAdmin}
         onDone={exitSelecting}
       />
 
@@ -317,6 +420,8 @@ export function Images() {
         id={search.view}
         isAdmin={isAdmin}
         onClose={closeDetail}
+        onTagClick={filterByTag}
+        onDeleted={removeSelectedId}
       />
       <UploadDialog
         open={uploadOpen}
@@ -324,6 +429,193 @@ export function Images() {
         onUploaded={refresh}
       />
     </Page>
+  )
+}
+
+function ImagesToolbar({
+  isAdmin,
+  search,
+  selecting,
+  onFilter,
+  onSort,
+  onToggleSelecting,
+  onOpenUpload,
+}: {
+  isAdmin: boolean
+  search: ImagesSearch
+  selecting: boolean
+  onFilter: (patch: FilterPatch & { q?: string }) => void
+  onSort: (sort: ImageSort) => void
+  onToggleSelecting: () => void
+  onOpenUpload: () => void
+}) {
+  const m = useMessages()
+  // 输入框是地址栏 q 的草稿:地址栏变了(后退、清除筛选)草稿跟着重置。
+  const [keyword, setKeyword] = useState(search.q ?? '')
+  const [syncedQ, setSyncedQ] = useState(search.q)
+  if (search.q !== syncedQ) {
+    setSyncedQ(search.q)
+    setKeyword(search.q ?? '')
+  }
+
+  return (
+    <div className='flex flex-wrap items-center gap-2'>
+      <form
+        className='relative min-w-48 flex-1'
+        onSubmit={(e) => {
+          e.preventDefault()
+          onFilter({ q: keyword.trim() || undefined })
+        }}
+      >
+        <Search className='pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground' />
+        <Input
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          placeholder={m.images.searchPlaceholder}
+          className='w-full ps-8 sm:w-56'
+          aria-label={m.common.search}
+        />
+      </form>
+      <Select value={search.sort} onValueChange={(v) => onSort(v as ImageSort)}>
+        <SelectTrigger
+          className='w-auto gap-1.5'
+          aria-label={m.images.sortLabel}
+        >
+          <ArrowUpDown className='size-4 text-muted-foreground' />
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align='end'>
+          {IMAGE_SORTS.map((key) => (
+            <SelectItem key={key} value={key}>
+              {m.images.sort[key]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <ImageFilters isAdmin={isAdmin} search={search} onChange={onFilter} />
+      <Button
+        variant={selecting ? 'secondary' : 'outline'}
+        onClick={onToggleSelecting}
+      >
+        {selecting ? <X /> : <CheckSquare />}
+        {selecting ? m.images.cancelSelect : m.images.select}
+      </Button>
+      <Button variant='outline' asChild>
+        <Link to='/imports' search={{ new: true }}>
+          <Import />
+          {m.imports.entry}
+        </Link>
+      </Button>
+      <Button onClick={onOpenUpload}>
+        <Upload />
+        {m.images.upload}
+      </Button>
+    </div>
+  )
+}
+
+function SelectionBar({
+  selected,
+  allPageSelected,
+  baseURL,
+  onTogglePage,
+  onOpenTags,
+  onOpenPatch,
+  onOpenDelete,
+  onExit,
+}: {
+  selected: ReadonlyMap<string, SelectedImage>
+  allPageSelected: boolean
+  baseURL: string | undefined
+  onTogglePage: () => void
+  onOpenTags: () => void
+  onOpenPatch: () => void
+  onOpenDelete: () => void
+  onExit: () => void
+}) {
+  const m = useMessages()
+  const empty = selected.size === 0
+
+  const copySelected = async (label: string, build: (u: string) => string) => {
+    const all = [...selected.values()]
+    const pub = all.filter((item) => !item.private)
+    const skipped = all.length - pub.length
+    if (pub.length === 0) {
+      toast.warning(m.images.batchCopyAllPrivate)
+      return
+    }
+    const text = pub
+      .map((item) => build(shareURL(item.url, baseURL)))
+      .join('\n')
+    if (!(await copyText(text))) return
+    if (skipped > 0) {
+      toast.warning(
+        t(m.images.batchCopiedSkipPrivate, {
+          copied: pub.length,
+          format: label,
+          skipped,
+        })
+      )
+    } else {
+      toast.success(
+        t(m.images.copiedAllAs, { count: pub.length, format: label })
+      )
+    }
+  }
+
+  return (
+    <div className='fixed bottom-6 left-1/2 z-20 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border bg-popover px-4 py-2.5 text-popover-foreground shadow-lg'>
+      <span className='text-sm font-medium tabular-nums'>
+        {t(m.images.selectedCount, { count: selected.size })}
+      </span>
+      <Button variant='ghost' size='sm' onClick={onTogglePage}>
+        {allPageSelected ? m.images.deselectPage : m.images.selectPage}
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant='outline' size='sm' disabled={empty}>
+            <Copy />
+            {m.images.copyLink}
+            <ChevronDown className='opacity-60' />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align='center'>
+          {copyFormats.map((f) => (
+            <DropdownMenuItem
+              key={f.key}
+              onClick={() => void copySelected(f.label, f.build)}
+            >
+              {f.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button variant='outline' size='sm' disabled={empty} onClick={onOpenTags}>
+        <Tags />
+        {m.images.batchTags}
+      </Button>
+      <Button
+        variant='outline'
+        size='sm'
+        disabled={empty}
+        onClick={onOpenPatch}
+      >
+        <SlidersHorizontal />
+        {m.images.batchPatch}
+      </Button>
+      <Button
+        variant='destructive'
+        size='sm'
+        disabled={empty}
+        onClick={onOpenDelete}
+      >
+        <Trash2 />
+        {m.images.batchDelete}
+      </Button>
+      <Button variant='outline' size='sm' onClick={onExit}>
+        {m.common.cancel}
+      </Button>
+    </div>
   )
 }
 

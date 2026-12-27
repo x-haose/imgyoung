@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import {
   FileDown,
+  Layers,
   Loader2,
   MoreHorizontal,
   Pencil,
@@ -182,6 +183,7 @@ export function ChannelTable({
                   <RowActions
                     row={row}
                     checking={check.isPending && check.variables === row.id}
+                    onShowReplicas={() => onShowReplicas(row, 'all')}
                     onCheck={() => check.mutate(row.id)}
                     onEdit={() => onEdit(row)}
                     onExport={() => onExport(row)}
@@ -266,7 +268,7 @@ function HealthCell({ row }: { row: ChannelItem }) {
   )
 }
 
-/** 副本水位:完成百分比与 就绪 · 待补 · 失败;非零的待补 / 失败着色,可点开该渠道的副本清单。 */
+/** 副本水位:完成百分比与 就绪 · 待补 · 失败;非零的数字可点开该渠道的副本清单。 */
 function ReplicaCell({
   stats,
   onOpen,
@@ -282,6 +284,7 @@ function ReplicaCell({
       text: m.channels.replicaDone,
       hint: m.channels.replicaDoneHint,
       active: 'text-foreground',
+      filter: 'done' as const,
     },
     {
       n: stats.pending,
@@ -349,6 +352,7 @@ function ReplicaCell({
 type RowActionsProps = {
   row: ChannelItem
   checking: boolean
+  onShowReplicas: () => void
   onCheck: () => void
   onEdit: () => void
   onExport: () => void
@@ -360,6 +364,7 @@ type RowActionsProps = {
 function RowActions({
   row,
   checking,
+  onShowReplicas,
   onCheck,
   onEdit,
   onExport,
@@ -388,6 +393,10 @@ function RowActions({
           </DropdownMenuItem>
         ) : (
           <>
+            <DropdownMenuItem onClick={onShowReplicas}>
+              <Layers />
+              {m.channels.actionReplicas}
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={onCheck}>
               <RefreshCw />
               {m.channels.actionCheck}

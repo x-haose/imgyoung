@@ -35,6 +35,11 @@ export const guide = {
     ttl: 'Optional lifetime in seconds; 0 or never means permanent. If omitted, your default expiry applies, otherwise the global default',
     exifPolicy:
       'Optional: strip (remove metadata), passthrough (keep as is) or spoof (replace with a fake camera, location and time); if omitted, the global default applies',
+    private:
+      'Optional; true stores the image as private (its public link does not open, and url in the response is a time-limited signed link); defaults to false',
+    signedTtl:
+      'Optional, private images only: validity in seconds (1 to 31536000) of the signed link in the response; defaults to 86400 (24 hours)',
+    tags: 'Optional tags attached to the image; pass multiple tags form fields, up to 20 tags of 1 to 32 characters each',
     idempotencyKey:
       'Optional request header; retrying with the same key never creates a second image',
   },
@@ -77,6 +82,9 @@ export const guide = {
     url: 'Required image URL, http / https only',
     fileName: 'Optional, overrides the file name inferred from the URL',
     ttlAndExif: 'Optional ttl and exif_policy, same as the form upload',
+    privacy:
+      'Optional boolean private and seconds signed_ttl, same as the form upload',
+    tags: 'Optional array of strings; up to 20 tags of 1 to 32 characters each',
   },
   urlFetchWarnTitle: 'Public http / https addresses only',
   urlFetchWarnDesc:

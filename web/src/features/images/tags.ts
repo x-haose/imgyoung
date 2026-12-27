@@ -5,15 +5,17 @@ import { api, type Schema } from '@/lib/api'
 export const MAX_TAGS_PER_IMAGE = 20
 export const MAX_TAG_LENGTH = 32
 
-/** 当前用户的标签及各自的图片数。 */
+/** 正在使用的标签及各自的图片数。 */
 export type TagItem = Schema<'TagList'>['items'][number]
 
 export const tagsQueryKey = ['tags'] as const
 
-export const tagsQueryOptions = () =>
+/** 标签选项:管理员指定了 userId 则取该用户的,未指定则取全站的;普通用户恒取自己的。 */
+export const tagsQueryOptions = (userId?: string) =>
   queryOptions({
-    queryKey: tagsQueryKey,
-    queryFn: () => api.get<Schema<'TagList'>>('/api/admin/tags'),
+    queryKey: [...tagsQueryKey, userId ?? ''] as const,
+    queryFn: () =>
+      api.get<Schema<'TagList'>>('/api/admin/tags', { user_id: userId }),
     staleTime: 30_000,
   })
 

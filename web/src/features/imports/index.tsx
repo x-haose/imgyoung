@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { t } from '@/i18n'
@@ -18,10 +18,11 @@ import {
 } from '@/components/ui/select'
 import { DataTableView } from '@/components/data-table'
 import { QueryState } from '@/components/query-state'
-import { userOptionsQueryOptions } from '@/features/images/data'
+import { imagesQueryKey, userOptionsQueryOptions } from '@/features/images/data'
+import { tagsQueryKey } from '@/features/images/tags'
 import { importColumns } from './columns'
 import { CreateImportDialog } from './create-dialog'
-import { IMPORTS_PAGE_SIZE, importsQueryOptions } from './data'
+import { IMPORTS_PAGE_SIZE, importsQueryOptions, isRunning } from './data'
 
 const route = getRouteApi('/_authenticated/imports/')
 
@@ -33,6 +34,7 @@ export function Imports() {
   const m = useMessages()
   const search = route.useSearch()
   const navigate = route.useNavigate()
+  const queryClient = useQueryClient()
   const isAdmin = useSession().user.role === 'admin'
   const users = useQuery({ ...userOptionsQueryOptions(), enabled: isAdmin })
 
@@ -60,6 +62,23 @@ export function Imports() {
   useEffect(() => {
     if (query.data) ensurePageInRange(pageCount)
   }, [query.data, pageCount, ensurePageInRange])
+
+  // 列表中任意进行中的任务落定后,同步失效图片与标签缓存。
+  const runningIds = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (!query.data) return
+    const nextRunning = new Set(
+      query.data.items.filter((j) => isRunning(j.status)).map((j) => j.id)
+    )
+    const settled = query.data.items.some(
+      (j) => runningIds.current.has(j.id) && !isRunning(j.status)
+    )
+    if (settled) {
+      void queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+      void queryClient.invalidateQueries({ queryKey: tagsQueryKey })
+    }
+    runningIds.current = nextRunning
+  }, [query.data, queryClient])
 
   const columns = useMemo(
     () => importColumns(m.imports, isAdmin),

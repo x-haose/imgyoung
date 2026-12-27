@@ -23,6 +23,7 @@ import { cleanupColumns } from './columns'
 import {
   affectedByDecision,
   batchDeleteImages,
+  batchKeepImages,
   CLEANUP_PAGE_SIZE,
   cleanupQueryOptions,
   deleteImage,
@@ -97,28 +98,27 @@ export function Cleanup() {
       void queryClient.invalidateQueries({ queryKey: key })
     }
   }
-  // 保留是单图 PATCH:顺序执行,失败计数后继续,结果一次汇报。
   const keep = useMutation({
     mutationFn: async (ids: string[]) => {
-      let done = 0
-      let failed = 0
-      for (const id of ids) {
-        try {
-          await keepImage(id)
-          done++
-        } catch {
-          failed++
-        }
+      if (ids.length === 1) {
+        await keepImage(ids[0])
+        return null
       }
-      return { done, failed, single: ids.length === 1 }
+      return batchKeepImages(ids)
     },
-    onSuccess: ({ done, failed, single }) => {
-      if (failed > 0) {
-        toast.warning(t(m.cleanup.batchKeepPartial, { done, failed }))
-      } else {
-        toast.success(
-          single ? m.cleanup.kept : t(m.cleanup.batchKeepDone, { done })
+    onSuccess: (result) => {
+      if (result === null) {
+        toast.success(m.cleanup.kept)
+      } else if (result.failed.length > 0) {
+        toast.warning(
+          t(m.cleanup.batchKeepPartial, {
+            done: result.updated,
+            failed: result.failed.length,
+            error: errorText(result.failed[0]),
+          })
         )
+      } else {
+        toast.success(t(m.cleanup.batchKeepDone, { done: result.updated }))
       }
       settle()
     },

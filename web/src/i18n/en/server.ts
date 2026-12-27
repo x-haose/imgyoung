@@ -35,7 +35,7 @@ export const server = {
     token_active: 'The token is still active. Revoke it before deleting',
     image_not_found: 'Image not found',
     image_patch_invalid:
-      'Invalid request: ttl_hours must be 0 (permanent) or a positive integer up to {max}, and at least one change is required',
+      'Invalid request: ttl_hours must be 0 (permanent) or a positive integer up to {max}, private and cleanup_exempt must be booleans, tags must be an array of strings, and at least one change is required',
     cleanup_exempt_admin_only:
       'Only administrators can set the cleanup exemption',
     image_expired:
@@ -170,11 +170,12 @@ export const server = {
     upload_ttl_invalid:
       'Invalid ttl (an integer from 0 to {max} seconds, or never for permanent)',
     upload_too_large: 'The file exceeds the size limit ({max} MB)',
-    upload_field_too_long: 'exif_policy or ttl is too long (limit {max} bytes)',
+    upload_field_too_long:
+      'An upload form field (ttl / exif_policy / private / signed_ttl / tags) is too long (limit {max} bytes)',
     upload_no_file:
       'The file field is missing, or the request body is not a valid multipart/form-data form',
     url_body_invalid:
-      'The request body must be a JSON object with only url/file_name/exif_policy/ttl',
+      'The request body must be a JSON object containing only url / file_name / exif_policy / ttl / private / signed_ttl / tags',
     url_required: 'url cannot be empty',
     url_scheme: 'url only supports http/https addresses',
     url_blocked: 'The target is not a public address and cannot be fetched',

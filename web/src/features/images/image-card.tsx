@@ -14,22 +14,25 @@ type ImageCardProps = {
   selecting: boolean // 多选模式:点卡片=勾选,不开详情
   selected: boolean
   onOpen: (id: string) => void
-  onToggle: (id: string) => void
+  onToggle: (image: ImageItem, shiftKey: boolean) => void
+  onTagClick?: (tag: string) => void
 }
 
-/** 图片卡片:缩略图 + 悬停一键复制;多选模式下整卡变为勾选目标。 */
+/** 图片卡片:缩略图 + 悬停一键复制 + 底部紧凑标签;多选模式下整卡变为勾选目标。 */
 export function ImageCard({
   image,
   selecting,
   selected,
   onOpen,
   onToggle,
+  onTagClick,
 }: ImageCardProps) {
   const m = useMessages()
   const config = useServerConfig()
   const name = image.file_name || m.images.untitled
 
-  const activate = () => (selecting ? onToggle(image.id) : onOpen(image.id))
+  const activate = (shiftKey: boolean) =>
+    selecting ? onToggle(image, shiftKey) : onOpen(image.id)
   const copy = async (e: React.MouseEvent) => {
     e.stopPropagation()
     if (await copyText(shareURL(image.url, config?.base_url))) {
@@ -42,15 +45,16 @@ export function ImageCard({
       role='button'
       tabIndex={0}
       aria-pressed={selecting ? selected : undefined}
-      onClick={activate}
+      onClick={(e) => activate(e.shiftKey)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          activate()
+          activate(e.shiftKey)
         }
       }}
       className={cn(
         'group relative flex flex-col overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm transition-[border-color,box-shadow,transform] outline-none hover:border-primary/50 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring',
+        selecting && 'select-none',
         selecting && selected && 'border-primary ring-2 ring-primary/50'
       )}
     >
@@ -98,7 +102,64 @@ export function ImageCard({
           </span>
           <ImageBadges image={image} className='justify-end' />
         </div>
+        <CardTags
+          tags={image.tags}
+          selecting={selecting}
+          onTagClick={onTagClick}
+        />
       </div>
+    </div>
+  )
+}
+
+/** 卡片底部的紧凑标签胶囊:最多显示前 2 个,超出标 +N;非多选模式下点击直接按标签筛选。 */
+function CardTags({
+  tags,
+  selecting,
+  onTagClick,
+}: {
+  tags: string[]
+  selecting: boolean
+  onTagClick?: (tag: string) => void
+}) {
+  if (tags.length === 0) return null
+  return (
+    <div className='flex flex-wrap items-center gap-1 pt-0.5'>
+      {tags.slice(0, 2).map((tag) =>
+        !selecting && onTagClick ? (
+          <button
+            key={tag}
+            type='button'
+            title={tag}
+            onClick={(e) => {
+              e.stopPropagation()
+              onTagClick(tag)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+            }}
+            className='max-w-28 cursor-pointer truncate rounded-md bg-secondary px-1.5 py-0.5 text-[11px] leading-tight text-secondary-foreground transition-colors hover:bg-primary/15 hover:text-primary'
+          >
+            {tag}
+          </button>
+        ) : (
+          <span
+            key={tag}
+            title={tag}
+            className='max-w-28 truncate rounded-md bg-secondary px-1.5 py-0.5 text-[11px] leading-tight text-secondary-foreground'
+          >
+            {tag}
+          </span>
+        )
+      )}
+      {tags.length > 2 && (
+        <span
+          title={tags.slice(2).join(', ')}
+          className='rounded-md bg-muted px-1.5 py-0.5 text-[11px] leading-tight text-muted-foreground tabular-nums'
+        >
+          +{tags.length - 2}
+        </span>
+      )}
     </div>
   )
 }

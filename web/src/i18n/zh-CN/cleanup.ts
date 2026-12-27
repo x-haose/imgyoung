@@ -30,7 +30,7 @@ export const cleanup = {
   keepSelected: '保留选中的 {count} 张',
   keepSelectedTitle: '保留选中的 {count} 张图片？',
   batchKeepDone: '已保留 {done} 张',
-  batchKeepPartial: '已保留 {done} 张，{failed} 张失败',
+  batchKeepPartial: '已保留 {done} 张，{failed} 张失败：{error}',
   delete: '删除',
   deleteTitle: '删除这张冷图？',
   deleteDesc:

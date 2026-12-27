@@ -26,9 +26,11 @@ const TTL_HOURS = [1, 24, 168, 720] as const
 export function SignedLinks({
   id,
   baseURL,
+  widths,
 }: {
   id: string
   baseURL: string | undefined
+  widths?: number[] | null
 }) {
   const m = useMessages().images
   const [hours, setHours] = useState<number>(24)
@@ -106,6 +108,26 @@ export function SignedLinks({
               </Button>
             ))}
           </div>
+          {widths && widths.length > 0 && (
+            <div className='flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground'>
+              <span>{m.signedWidthHint}</span>
+              {widths.map((w) => (
+                <button
+                  key={w}
+                  type='button'
+                  className='rounded-md border px-1.5 py-0.5 font-mono transition-colors hover:bg-accent hover:text-accent-foreground'
+                  onClick={() =>
+                    copy(
+                      `${url}${url.includes('?') ? '&' : '?'}w=${w}`,
+                      m.linkCopied
+                    )
+                  }
+                >
+                  {w}
+                </button>
+              ))}
+            </div>
+          )}
         </>
       )}
     </section>

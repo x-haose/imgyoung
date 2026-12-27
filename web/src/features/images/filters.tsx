@@ -30,7 +30,10 @@ import { tagsQueryOptions } from './tags'
 
 /** 筛选维度的修改;值为 undefined 表示清除该维度。 */
 export type FilterPatch = Partial<
-  Pick<ImagesSearch, 'user' | 'token' | 'since' | 'until' | 'exempt' | 'tag'>
+  Pick<
+    ImagesSearch,
+    'user' | 'token' | 'since' | 'until' | 'exempt' | 'private' | 'tag'
+  >
 >
 
 type FilterProps = {
@@ -45,7 +48,7 @@ const ALL = '*'
 function useFilterOptions(isAdmin: boolean, user: string | undefined) {
   const users = useQuery({ ...userOptionsQueryOptions(), enabled: isAdmin })
   const tokens = useQuery(tokenOptionsQueryOptions(user))
-  const tags = useQuery(tagsQueryOptions())
+  const tags = useQuery(tagsQueryOptions(user))
   return {
     tags: tags.data?.items ?? [],
     users: users.data?.items ?? [],
@@ -63,6 +66,7 @@ function activeCount(s: ImagesSearch): number {
     Number(s.token > 0) +
     Number(Boolean(s.since || s.until)) +
     Number(Boolean(s.exempt)) +
+    Number(s.private !== undefined) +
     Number(Boolean(s.tag))
   )
 }
@@ -133,6 +137,38 @@ export function ImageFilters({ isAdmin, search, onChange }: FilterProps) {
                   {tk.name}
                 </SelectItem>
               ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className='space-y-1.5'>
+          <Label className='text-xs text-muted-foreground'>
+            {m.images.filterVisibility}
+          </Label>
+          <Select
+            value={
+              search.private === undefined
+                ? ALL
+                : search.private
+                  ? 'private'
+                  : 'public'
+            }
+            onValueChange={(v) =>
+              onChange({
+                private: v === ALL ? undefined : v === 'private',
+              })
+            }
+          >
+            <SelectTrigger className='w-full'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>{m.images.visibilityAll}</SelectItem>
+              <SelectItem value='public'>
+                {m.images.visibilityPublic}
+              </SelectItem>
+              <SelectItem value='private'>
+                {m.images.visibilityPrivate}
+              </SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -301,6 +337,13 @@ export function ActiveFilterChips({ isAdmin, search, onChange }: FilterProps) {
       clear: { since: undefined, until: undefined },
     })
   }
+  if (search.private !== undefined) {
+    chips.push({
+      key: 'private',
+      label: search.private ? m.images.chipPrivate : m.images.chipPublic,
+      clear: { private: undefined },
+    })
+  }
   if (search.tag) {
     chips.push({
       key: 'tag',
@@ -342,6 +385,7 @@ export function ActiveFilterChips({ isAdmin, search, onChange }: FilterProps) {
             since: undefined,
             until: undefined,
             exempt: undefined,
+            private: undefined,
             tag: undefined,
           })
         }

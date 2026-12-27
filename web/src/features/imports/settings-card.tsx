@@ -1,6 +1,8 @@
+import { Link } from '@tanstack/react-router'
 import { t } from '@/i18n'
 import { formatNumber, formatTime } from '@/lib/format'
 import { useMessages } from '@/context/locale-provider'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { type ImportJob } from './data'
 
@@ -42,6 +44,25 @@ export function SettingsCard({ job }: { job: ImportJob }) {
     { label: d.exif, value: exif },
     { label: d.referer, value: job.referer || d.refererDefault }
   )
+  if (job.tags.length > 0) {
+    rows.push({
+      label: d.tags,
+      value: (
+        <div className='flex flex-wrap gap-1.5'>
+          {job.tags.map((tag) => (
+            <Link key={tag} to='/images' search={{ tag }}>
+              <Badge
+                variant='secondary'
+                className='transition-colors hover:bg-primary/15 hover:text-primary'
+              >
+                {tag}
+              </Badge>
+            </Link>
+          ))}
+        </div>
+      ),
+    })
+  }
   if (job.seeds.length > 0) {
     rows.push({
       label: d.seeds,

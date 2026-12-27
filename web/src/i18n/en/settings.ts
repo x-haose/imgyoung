@@ -53,7 +53,7 @@ export const settings = {
       },
       reliability: {
         title: 'Reliability & channels',
-        hint: 'Health checks, backups and usage',
+        hint: 'Health checks, backups, usage, and replication rate limit',
       },
       cdn: {
         title: 'CDN cache purge',

@@ -33,6 +33,11 @@ export const guide = {
     ttl: '可选，有效期秒数；0 或 never 表示永久，省略时用你的默认有效期，未设置则用全局默认',
     exifPolicy:
       '可选，strip（剥离元数据）、passthrough（原样保留）或 spoof（换成假的机型、位置与时间），省略时用全局默认',
+    private:
+      '可选，true 作为私有图保存（公开链接不可访问，响应里的 url 为带时效的签名链接），省略为 false',
+    signedTtl:
+      '可选，仅私有图使用：响应里签名链接的有效秒数（1 到 31536000），省略为 86400（24 小时）',
+    tags: '可选，挂在图片上的标签，可重复传入多个 tags 表单字段；每个 1 到 32 个字符，最多 20 个',
     idempotencyKey: '可选请求头，幂等键；重试时带同一个键，不会重复生成图片',
   },
   response: '成功响应（200）',
@@ -72,6 +77,8 @@ export const guide = {
     url: '必填，图片地址，仅 http / https',
     fileName: '可选，覆盖由地址推断的文件名',
     ttlAndExif: '可选，与表单上传相同的 ttl 与 exif_policy',
+    privacy: '可选，布尔值 private 与秒数 signed_ttl，语义与表单上传相同',
+    tags: '可选，字符串数组，最多 20 个标签，每个 1 到 32 个字符',
   },
   urlFetchWarnTitle: '仅支持 http / https 的公网地址',
   urlFetchWarnDesc:

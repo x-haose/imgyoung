@@ -208,6 +208,7 @@ function FieldControl({
           id={id}
           catalog={def.catalog}
           value={String(value)}
+          invalid={invalid}
           disabled={disabled}
           onChange={onChange}
         />
@@ -254,6 +255,7 @@ type CatalogSelectProps = {
   id: string
   catalog: 'cameras' | 'cities'
   value: string
+  invalid: boolean
   disabled: boolean
   onChange: (value: string) => void
 }
@@ -263,6 +265,7 @@ function CatalogSelect({
   id,
   catalog,
   value,
+  invalid,
   disabled,
   onChange,
 }: CatalogSelectProps) {
@@ -282,7 +285,7 @@ function CatalogSelect({
       disabled={disabled || data === undefined}
       onValueChange={onChange}
     >
-      <SelectTrigger id={id} className='w-full'>
+      <SelectTrigger id={id} aria-invalid={invalid} className='w-full'>
         <SelectValue placeholder={c.catalogUnset} />
       </SelectTrigger>
       <SelectContent>

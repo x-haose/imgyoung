@@ -42,12 +42,9 @@ import { type ChannelItem } from './types'
 
 const PAGE_SIZE = 20
 
-/** 全部过滤在 Tabs 里的取值。 */
-type Tab = ReplicaFilter | 'all'
-
 type ReplicasSheetProps = {
   target: { channel: ChannelItem; filter: ReplicaFilter } | null // 要查看的渠道与初始过滤;null 为关闭
-  channel: ChannelItem | null // 渠道列表里的最新状态,用于判断是否在清理中
+  channel: ChannelItem | null // 渠道列表里的最新状态,用于实时反映清理与失败计数
   onClose: () => void
 }
 
@@ -58,19 +55,20 @@ export function ReplicasSheet({
   onClose,
 }: ReplicasSheetProps) {
   const m = useMessages().channels
+  const liveChannel = channel ?? target?.channel ?? null
   return (
     <Sheet open={target !== null} onOpenChange={(open) => !open && onClose()}>
       <SheetContent className='flex w-full flex-col gap-0 p-0 sm:max-w-4xl'>
         <SheetHeader className='border-b'>
           <SheetTitle>
-            {t(m.replicas.title, { name: target?.channel.name ?? '' })}
+            {t(m.replicas.title, { name: liveChannel?.name ?? '' })}
           </SheetTitle>
           <SheetDescription>{m.replicas.desc}</SheetDescription>
         </SheetHeader>
-        {target && (
+        {target && liveChannel && (
           <ReplicaList
-            channel={target.channel}
-            deleting={channel?.deleting ?? target.channel.deleting}
+            channel={liveChannel}
+            deleting={liveChannel.deleting}
             initial={target.filter}
           />
         )}
@@ -90,7 +88,7 @@ function ReplicaList({
 }) {
   const m = useMessages().channels
   const invalidate = useInvalidateChannels()
-  const [tab, setTab] = useState<Tab>(initial)
+  const [tab, setTab] = useState<ReplicaFilter>(initial)
   const [pagination, setPagination] = useState<PaginationState>({
     pageIndex: 0,
     pageSize: PAGE_SIZE,
@@ -114,7 +112,15 @@ function ReplicaList({
   const retry = useMutation({
     mutationFn: () => retryReplicas(channel.id),
     onSuccess: (res) => {
-      toast.success(t(m.replicas.retried, { count: formatNumber(res.retried) }))
+      if (res.queued) {
+        toast.success(
+          t(m.replicas.retried, { count: formatNumber(res.retried) })
+        )
+      } else {
+        toast.warning(
+          t(m.replicas.retriedUnqueued, { count: formatNumber(res.retried) })
+        )
+      }
       invalidate()
     },
   })
@@ -129,13 +135,16 @@ function ReplicaList({
     getCoreRowModel: getCoreRowModel(),
   })
 
+  const currentFailed = tab === 'failed' && query.data ? query.data.total : 0
+  const noFailed = channel.replicas.failed === 0 && currentFailed === 0
+
   return (
     <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4'>
       <div className='flex flex-wrap items-center justify-between gap-3'>
         <Tabs
           value={tab}
           onValueChange={(v) => {
-            setTab(v as Tab)
+            setTab(v as ReplicaFilter)
             setPagination((p) => ({ ...p, pageIndex: 0 }))
           }}
         >
@@ -153,7 +162,7 @@ function ReplicaList({
             <span>
               <Button
                 variant='outline'
-                disabled={deleting || retry.isPending}
+                disabled={deleting || noFailed || retry.isPending}
                 onClick={() => retry.mutate()}
               >
                 {retry.isPending ? (
@@ -166,7 +175,11 @@ function ReplicaList({
             </span>
           </TooltipTrigger>
           <TooltipContent className='max-w-xs'>
-            {deleting ? m.replicas.retryDeleting : m.replicas.retryHint}
+            {deleting
+              ? m.replicas.retryDeleting
+              : noFailed
+                ? m.replicas.retryNoFailed
+                : m.replicas.retryHint}
           </TooltipContent>
         </Tooltip>
       </div>
@@ -270,6 +283,15 @@ function replicaColumns(m: Messages['channels']): ColumnDef<ChannelReplica>[] {
       cell: ({ row }) => (
         <span className='whitespace-nowrap tabular-nums'>
           {formatBytes(row.original.size)}
+        </span>
+      ),
+    },
+    {
+      id: 'mime',
+      header: m.replicas.colMime,
+      cell: ({ row }) => (
+        <span className='font-mono text-xs whitespace-nowrap text-muted-foreground'>
+          {row.original.mime}
         </span>
       ),
     },
