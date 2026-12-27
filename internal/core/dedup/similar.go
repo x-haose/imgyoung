@@ -18,13 +18,18 @@ var (
 	ErrBadKeeper         = errors.New("dedup: 保留对象必须是候选对中的一方")
 )
 
-// ScanSimilarOnce 增量扫描 pHash 相似对,命中落候选表;返回本轮新增候选数。
+// candidateInsertBatch 相似扫描单次写事务批量落库的候选对上限。
+const candidateInsertBatch = 500
+
+// ScanSimilarOnce 增量扫描 pHash 相似对,命中分批落候选表;返回本轮实际写入的候选数。
 // @Description: 每轮读全量在册 pHash(已排除待删),只把上轮水位之后的新 blob 与
 // 其余全部比较——自部署量级内存暴力比对毫秒级完成,无需索引结构。距离 0 也入候选:
 // pHash 相同不代表字节相同,自动合并仅限精确重复,其余一律人工裁决。
+// 命中的相似对按 candidateInsertBatch 分批在写事务内提交,避免逐条自动提交争抢写连接。
 // 进程重启水位归零、全量重扫;已忽略的对经唯一约束吸收,不会重新出现。
-// @return 新增候选数
-// @return 扫描失败时的错误
+// @param ctx 控制超时与取消
+// @return 实际写入的候选数
+// @return 扫描或写入失败时的错误
 func (m *Merger) ScanSimilarOnce(ctx context.Context) (int, error) {
 	threshold := m.cfg.Settings().DedupPhashMaxDistance
 	if threshold <= 0 {
@@ -38,25 +43,9 @@ func (m *Merger) ScanSimilarOnce(ctx context.Context) (int, error) {
 	watermark := m.lastScanned
 	m.mu.Unlock()
 
-	created := 0
-	for i, blob := range rows {
-		if blob.ID <= watermark {
-			continue
-		}
-		for j := range i {
-			dist := imaging.PHashDistance(blob.Phash, rows[j].Phash)
-			if dist > threshold {
-				continue
-			}
-			// OR IGNORE 吸收重扫已存在的对(含已忽略),按实际插入行数计数。
-			n, err := m.cfg.Queries.CreateDedupCandidate(ctx, sqlc.CreateDedupCandidateParams{
-				BlobA: rows[j].ID, BlobB: blob.ID, Distance: int64(dist),
-			})
-			if err != nil {
-				return created, fmt.Errorf("写入相似候选: %w", err)
-			}
-			created += int(n)
-		}
+	created, err := m.scanAndStoreCandidates(ctx, rows, watermark, threshold)
+	if err != nil {
+		return created, err
 	}
 	if len(rows) > 0 {
 		m.mu.Lock()
@@ -67,6 +56,85 @@ func (m *Merger) ScanSimilarOnce(ctx context.Context) (int, error) {
 		m.cfg.Logger.Info("发现相似候选", "count", created)
 	}
 	return created, nil
+}
+
+// scanAndStoreCandidates 比对水位之后的新物理图并按批写入相似候选表。
+// @param ctx 控制超时与取消
+// @param rows 按主键升序排列的物理图 pHash 列表
+// @param watermark 上轮已扫描的最大物理图主键
+// @param threshold 允许的最大汉明距离
+// @return 实际写入的候选数
+// @return 写入失败时的错误
+func (m *Merger) scanAndStoreCandidates(ctx context.Context, rows []sqlc.ListBlobPhashesRow,
+	watermark int64, threshold int) (int, error) {
+	batch := make([]sqlc.CreateDedupCandidateParams, 0, candidateInsertBatch)
+	created := 0
+	for i, blob := range rows {
+		if blob.ID <= watermark {
+			continue
+		}
+		batch = appendSimilarPairs(batch, rows, i, threshold)
+		for len(batch) >= candidateInsertBatch {
+			n, err := m.insertCandidateBatch(ctx, batch[:candidateInsertBatch])
+			created += n
+			if err != nil {
+				return created, err
+			}
+			batch = append(batch[:0], batch[candidateInsertBatch:]...)
+		}
+	}
+	n, err := m.insertCandidateBatch(ctx, batch)
+	return created + n, err
+}
+
+// appendSimilarPairs 将 rows[idx] 与其前方全部物理图比对,汉明距离不超过 threshold 的追加到 dst。
+// @param dst 待追加的候选参数切片
+// @param rows 按主键升序排列的物理图 pHash 列表
+// @param idx 当前待比较的新物理图下标
+// @param threshold 允许的最大汉明距离
+// @return 追加后的候选参数切片
+func appendSimilarPairs(dst []sqlc.CreateDedupCandidateParams, rows []sqlc.ListBlobPhashesRow,
+	idx, threshold int) []sqlc.CreateDedupCandidateParams {
+	blob := rows[idx]
+	for j := range idx {
+		dist := imaging.PHashDistance(blob.Phash, rows[j].Phash)
+		if dist <= threshold {
+			dst = append(dst, sqlc.CreateDedupCandidateParams{
+				BlobA: rows[j].ID, BlobB: blob.ID, Distance: int64(dist),
+			})
+		}
+	}
+	return dst
+}
+
+// insertCandidateBatch 在单个写事务内批量写入相似候选;空批为空操作。
+// @Description: CreateDedupCandidate 使用 INSERT OR IGNORE 吸收重扫已存在的对(含已忽略),按实际插入行数计数。
+// @param ctx 控制超时与取消
+// @param pairs 待写入的候选对切片
+// @return 实际插入的候选行数
+// @return 事务开启、写入或提交失败时的错误
+func (m *Merger) insertCandidateBatch(ctx context.Context, pairs []sqlc.CreateDedupCandidateParams) (int, error) {
+	if len(pairs) == 0 {
+		return 0, nil
+	}
+	tx, err := m.cfg.Conn.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启相似候选写入事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := m.cfg.Queries.WithTx(tx)
+	inserted := 0
+	for _, p := range pairs {
+		n, err := q.CreateDedupCandidate(ctx, p)
+		if err != nil {
+			return 0, fmt.Errorf("写入相似候选: %w", err)
+		}
+		inserted += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交相似候选写入事务: %w", err)
+	}
+	return inserted, nil
 }
 
 // MergeCandidate 按人工裁决合并一个相似候选:保留 keep,另一方并入后打物理删标记。

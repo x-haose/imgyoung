@@ -1,9 +1,14 @@
 package replication_test
 
 import (
+	"bytes"
 	"testing"
+	"time"
 
 	"github.com/x-haose/imgyoung/internal/core/channel"
+	"github.com/x-haose/imgyoung/internal/core/replication"
+	"github.com/x-haose/imgyoung/internal/core/testenv"
+	"github.com/x-haose/imgyoung/internal/infra/config"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 )
 
@@ -139,5 +144,99 @@ func TestChannelReplicaListAndRetry(t *testing.T) {
 	}
 	if other, err := env.queries.RetryFailedBlobChannels(t.Context(), env.local.ID); err != nil || len(other) != 0 {
 		t.Fatalf("别的渠道没有失败副本,重试 = %v, err=%v", other, err)
+	}
+}
+
+// TestGCRequeuesPhantomsToBackfillQueueWithThrottle 验证 RunGC 重置幻影副本时批量入 backfill 补课队列(而非 default),
+// 且补齐执行受 replicate_limit_mbps 补课带宽限制。
+func TestGCRequeuesPhantomsToBackfillQueueWithThrottle(t *testing.T) {
+	// 1. 不启动 worker,直接核对 RunGC 产生的 River 任务落在 backfill 队列。
+	env := newEnv(t, false)
+	ctx := t.Context()
+	blobA, _ := seedNamedBlob(t, env, "phantom_a", "hash-phantom-a")
+	blobB, _ := seedNamedBlob(t, env, "phantom_b", "hash-phantom-b")
+	for _, id := range []int64{blobA, blobB} {
+		if err := env.queries.UpsertBlobChannel(ctx, sqlc.UpsertBlobChannelParams{
+			BlobID: id, ChannelID: env.backup.ID, State: channel.StateDone,
+		}); err != nil {
+			t.Fatalf("伪造幻影副本: %v", err)
+		}
+	}
+
+	results, err := env.runner.RunGC(ctx)
+	if err != nil {
+		t.Fatalf("RunGC 返回错误: %v", err)
+	}
+	if got := gcResultFor(t, results, "backup"); got.PhantomsRequeued != 2 {
+		t.Fatalf("backup 幻影重置数 = %d, 期望 2", got.PhantomsRequeued)
+	}
+	queues := jobQueues(t, env)
+	if len(queues) != 2 || queues[blobA] != "backfill" || queues[blobB] != "backfill" {
+		t.Fatalf("幻影补齐任务队列 = %v, 期望全部落在 backfill(而非 default)", queues)
+	}
+
+	// 2. 启动配了 1 MB/s 补课限速的 Runner,验证幻影补齐经过 backfill 令牌桶限速。
+	tenv := testenv.New(t)
+	tenv.AddLocalChannel(t, "backup", 200, false)
+	runner, err := replication.NewRunner(replication.RunnerConfig{
+		Conn:     tenv.Conn,
+		Queries:  tenv.Queries,
+		Manager:  tenv.Manager,
+		Settings: testenv.Settings(func(s *config.Settings) { s.ReplicateLimitMBps = 1 }),
+		Logger:   tenv.Logger,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner 返回错误: %v", err)
+	}
+	if err := runner.Start(ctx); err != nil {
+		t.Fatalf("启动 Runner: %v", err)
+	}
+	t.Cleanup(func() {
+		if serr := runner.Stop(t.Context()); serr != nil {
+			t.Errorf("停止 Runner: %v", serr)
+		}
+	})
+
+	var local, backup channel.Handle
+	for _, h := range tenv.Manager.All() {
+		if h.Name == "local" {
+			local = h
+		} else {
+			backup = h
+		}
+	}
+	// 1 MiB 突发桶 + 384 KiB 余量:按 1 MiB/s 限速至少需等待 ~375ms(不限速的 default 队列本地复制仅需数毫秒)。
+	payload := bytes.Repeat([]byte("z"), (1<<20)+(384<<10))
+	const key = "throttled_phantom"
+	if err := local.Driver.Put(ctx, key, bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatalf("写源对象: %v", err)
+	}
+	blobID, err := tenv.Queries.CreateBlob(ctx, sqlc.CreateBlobParams{
+		Sha256: "hash-throttled", Phash: 1, StorageKey: key, Mime: "image/png",
+		Size: int64(len(payload)), Width: 1, Height: 1,
+	})
+	if err != nil {
+		t.Fatalf("创建 blob 记录: %v", err)
+	}
+	for _, chID := range []int64{local.ID, backup.ID} {
+		if err := tenv.Queries.UpsertBlobChannel(ctx, sqlc.UpsertBlobChannelParams{
+			BlobID: blobID, ChannelID: chID, State: channel.StateDone,
+		}); err != nil {
+			t.Fatalf("写副本状态: %v", err)
+		}
+	}
+
+	started := time.Now()
+	if _, err := runner.RunGC(ctx); err != nil {
+		t.Fatalf("限速 RunGC 返回错误: %v", err)
+	}
+	waitUntil(t, 15*time.Second, "限速幻影副本就绪", func() bool {
+		row, rerr := tenv.Queries.GetBlobChannel(ctx, sqlc.GetBlobChannelParams{
+			BlobID: blobID, ChannelID: backup.ID,
+		})
+		return rerr == nil && row.State == channel.StateDone
+	})
+	if elapsed := time.Since(started); elapsed < 300*time.Millisecond {
+		t.Fatalf("幻影补齐耗时 %s, 期望受 1 MiB/s 补课带宽限制(>= 300ms)", elapsed)
 	}
 }

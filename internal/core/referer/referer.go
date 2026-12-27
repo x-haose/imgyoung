@@ -12,8 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"modernc.org/sqlite"
-
+	"github.com/x-haose/imgyoung/internal/infra/db"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 )
 
@@ -30,9 +29,6 @@ const maxPatternLen = 253
 // patternRe 规则语法:可选 "*." 前缀 + 一至多段字母数字(段内可含连字符)的主机名。
 // 单段主机(如 localhost、内网主机名)合法;scheme/路径/端口/空白均不合法。
 var patternRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
-
-// sqliteConstraintUnique modernc 驱动的唯一约束冲突扩展错误码(SQLITE_CONSTRAINT_UNIQUE)。
-const sqliteConstraintUnique = 2067
 
 // NormalizePattern 归一并校验一条规则:去首尾空白、转小写,语法非法返回错误。
 // @param raw 用户输入的原始规则
@@ -98,8 +94,7 @@ func (s *Service) Add(ctx context.Context, raw string) (sqlc.RefererWhitelist, e
 	defer s.mu.Unlock()
 	row, err := s.queries.CreateRefererPattern(ctx, pattern)
 	if err != nil {
-		var se *sqlite.Error
-		if errors.As(err, &se) && se.Code() == sqliteConstraintUnique {
+		if db.IsUniqueViolation(err, "referer_whitelist.pattern") {
 			return sqlc.RefererWhitelist{}, ErrPatternExists
 		}
 		return sqlc.RefererWhitelist{}, fmt.Errorf("写入防盗链规则: %w", err)

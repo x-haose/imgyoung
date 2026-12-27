@@ -100,11 +100,20 @@ func resultLabel(ok bool) string {
 	return "error"
 }
 
-// SetChannelStorage 设置某渠道的存储用量量表值(由用量上报器周期调用)。
+// SetChannelStorage 设置某渠道的存储用量量表值。
 // @param channel 渠道名
 // @param bytes 逻辑存储字节数
 func (m *Metrics) SetChannelStorage(channel string, bytes float64) {
 	m.channelStorage.WithLabelValues(channel).Set(bytes)
+}
+
+// ReplaceChannelStorage 以当前在册渠道的存储用量全量刷新量表,清除已不在册渠道的指标序列。
+// @param totals 渠道名到逻辑存储字节数的映射
+func (m *Metrics) ReplaceChannelStorage(totals map[string]float64) {
+	m.channelStorage.Reset()
+	for channel, bytes := range totals {
+		m.channelStorage.WithLabelValues(channel).Set(bytes)
+	}
 }
 
 // RecordRequest 记录一次 HTTP 请求的计数与时延。

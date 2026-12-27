@@ -14,8 +14,8 @@ import (
 // StorageGauge 渠道存储用量量表设置口(由 observability.Metrics 实现);
 // 用接口而非具体类型,保持 usage 可脱离指标实现单测。
 type StorageGauge interface {
-	// SetChannelStorage 设置某渠道存储用量(字节)。
-	SetChannelStorage(channel string, bytes float64)
+	// ReplaceChannelStorage 以当前在册渠道的存储用量(字节)全量刷新量表。
+	ReplaceChannelStorage(totals map[string]float64)
 }
 
 // Config Reporter 依赖与参数。
@@ -37,6 +37,7 @@ type Reporter struct {
 func New(cfg Config) *Reporter { return &Reporter{cfg: cfg} }
 
 // ReportOnce 统计各渠道用量,更新指标,并对超阈值渠道告警。
+// @param ctx 控制超时与取消
 // @return 查询失败时的错误
 func (r *Reporter) ReportOnce(ctx context.Context) error {
 	rows, err := r.cfg.Queries.ChannelStorageUsage(ctx)
@@ -44,13 +45,15 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 		return fmt.Errorf("统计渠道用量: %w", err)
 	}
 	quota := r.cfg.QuotaBytes()
+	totals := make(map[string]float64, len(rows))
 	for _, row := range rows {
-		r.cfg.Gauge.SetChannelStorage(row.Name, float64(row.Bytes))
+		totals[row.Name] = float64(row.Bytes)
 		if quota > 0 && row.Bytes > quota {
 			r.cfg.Logger.Warn("渠道存储用量超过配额阈值,请留意账单/容量",
 				"channel", row.Name, "bytes", row.Bytes, "quota_bytes", quota)
 		}
 	}
+	r.cfg.Gauge.ReplaceChannelStorage(totals)
 	return nil
 }
 

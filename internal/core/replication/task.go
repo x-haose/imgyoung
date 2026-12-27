@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -79,14 +80,16 @@ type DeleteObjectArgs struct {
 // Kind 任务类型标识(River 要求)。
 func (DeleteObjectArgs) Kind() string { return "delete_object" }
 
-// InsertOpts 按参数去重:同一(渠道, key)不重复入队。
+// InsertOpts 按参数去重:同一(渠道, key)在途时不重复入队;完成态不参与去重,避免快照恢复或记录找回后再次删除同对象被跳过。
+// @return River 入队选项
 func (DeleteObjectArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true}}
+	return river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: inFlightStates()}}
 }
 
 // RunnerConfig Runner 的全部依赖。
 type RunnerConfig struct {
 	Conn     *sql.DB                // 数据库连接(River 复用同一 SQLite)
+	ReadConn *sql.DB                // 数据库只读句柄,统计队列深度用;nil 时回退 Conn
 	Queries  *sqlc.Queries          // sqlc 查询集
 	Manager  *channel.Manager       // 渠道管理器(取源/目标驱动)
 	Purger   ObjectPurger           // CDN 缓存清理执行器;nil 表示 purge 未启用,EnqueuePurge 为空操作
@@ -109,9 +112,12 @@ type QueueStats struct {
 
 // Runner 补齐子系统:封装 River client 的生命周期与入队/恢复扫描。
 type Runner struct {
-	cfg    RunnerConfig           // 依赖
-	client *river.Client[*sql.Tx] // River 客户端
-	bw     *bandwidth             // 补齐写入的全局带宽限制
+	cfg         RunnerConfig           // 依赖
+	client      *river.Client[*sql.Tx] // River 客户端
+	bw          *bandwidth             // 补齐写入的全局带宽限制
+	reconcileMu sync.Mutex             // 串行化 Reconcile,避免周期对账与异步唤醒并发双扫争抢写连接
+	mu          sync.Mutex             // 保护 runCtx
+	runCtx      context.Context        // Start 绑定的生命周期上下文;停机取消时后台异步对账随之收敛
 }
 
 // NewRunner 创建 Runner:执行 River 自身迁移并注册 worker。
@@ -153,14 +159,36 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	return &Runner{cfg: cfg, client: client, bw: bw}, nil
 }
 
-// Start 启动 worker;之后须调用 Recover 完成恢复扫描并开启周期循环。
-// @Description: ctx 应为独立于请求信号的生命周期上下文,由 Stop 流程收敛。
+// Start 启动 worker 并记录生命周期上下文;之后须调用 Recover 完成恢复扫描并开启周期循环。
+// @Description: ctx 应为独立于请求信号的生命周期上下文,由停机流程统一取消收敛。
+// @param ctx 生命周期上下文
 // @return River 客户端启动失败时的错误
 func (r *Runner) Start(ctx context.Context) error {
 	if err := r.client.Start(ctx); err != nil {
 		return fmt.Errorf("启动 River 客户端: %w", err)
 	}
+	r.mu.Lock()
+	r.runCtx = ctx
+	r.mu.Unlock()
 	return nil
+}
+
+// KickReconcile 在后台异步触发一次对账扫描,消化新建渠道播种的待补副本行。
+// @Description: Runner 尚未启动或生命周期上下文已取消时为空操作;后台对账绑定生命周期上下文,
+// 停机取消时立即收敛退出,不在关库后继续写库;唤醒失败仅记告警,未入队副本由定期对账兜底。
+// @param channelName 触发唤醒的渠道名,仅用于告警日志
+func (r *Runner) KickReconcile(channelName string) {
+	r.mu.Lock()
+	ctx := r.runCtx
+	r.mu.Unlock()
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	go func() {
+		if err := r.Reconcile(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			r.cfg.Logger.Warn("新渠道补齐唤醒未完成,由定期对账兜底", "channel", channelName, "err", err)
+		}
+	}()
 }
 
 // Recover 执行一次恢复扫描,成功后开启定期对账与 GC 循环。
@@ -255,9 +283,15 @@ func (r *Runner) EnqueueDelete(ctx context.Context, channelID int64, storageKey 
 }
 
 // Reconcile 对账兜底:为清理中渠道补入排空任务,补种缺失的副本行,重置已恢复渠道的 failed 副本,
-// 再分页扫描全部未完成副本重新入队(启动恢复与定期对账共用;入队按参数去重,重复无害)。
+// 再分页扫描全部未完成副本重新入队(启动恢复、定期对账与异步唤醒共用;内部互斥串行,入队按参数去重)。
+// @param ctx 控制超时与取消
 // @return 任一步失败时的错误
 func (r *Runner) Reconcile(ctx context.Context) error {
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := r.requeueDrains(ctx); err != nil {
 		return err
 	}
@@ -529,13 +563,18 @@ func (w *deleteObjectWorker) Work(ctx context.Context, job *river.Job[DeleteObje
 }
 
 // QueueStats 统计任务队列深度,供指标在 scrape 时读取。
-// @Description: 直接查 River 的任务表:状态列是 River 的公开契约,本项目不另记一份队列状态。
+// @Description: 直接查 River 的任务表:状态列是 River 的公开契约,本项目不另记一份队列状态;
+// 优先经只读句柄查询,避免指标抓取阻塞在唯一写连接上。
 // @param ctx 控制超时与取消
 // @return 队列深度
 // @return 查询失败时的错误
 func (r *Runner) QueueStats(ctx context.Context) (QueueStats, error) {
+	conn := r.cfg.ReadConn
+	if conn == nil {
+		conn = r.cfg.Conn
+	}
 	var st QueueStats
-	err := r.cfg.Conn.QueryRowContext(ctx, `
+	err := conn.QueryRowContext(ctx, `
 SELECT CAST(COALESCE(SUM(CASE WHEN state IN ('available', 'scheduled', 'retryable') THEN 1 ELSE 0 END), 0) AS INTEGER),
        CAST(COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0) AS INTEGER)
 FROM river_job`).Scan(&st.Waiting, &st.Running)
