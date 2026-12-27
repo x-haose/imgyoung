@@ -29,6 +29,7 @@ import {
   type FormValues,
   baselineValues,
   isChanged,
+  isFieldVisible,
   toPatchValue,
   validateField,
 } from './config-fields'
@@ -71,11 +72,15 @@ function ConfigForm({ config }: { config: FullConfig }) {
 
   const valueOf = (def: FieldDef): FieldValue =>
     draft[def.key] ?? baseline[def.key]
+  const spoofMode = String(draft.spoof_mode ?? baseline.spoof_mode)
   const changedDefs = CONFIG_FIELDS.filter((def) => def.key in draft)
   const errors = new Map<FieldKey, string>()
-  for (const def of changedDefs) {
-    const error = validateField(def, valueOf(def), c)
-    if (error) errors.set(def.key, error)
+  if (changedDefs.length > 0) {
+    for (const def of CONFIG_FIELDS) {
+      if (!isFieldVisible(def, spoofMode)) continue
+      const error = validateField(def, valueOf(def), c, spoofMode)
+      if (error) errors.set(def.key, error)
+    }
   }
 
   const setValue = (def: FieldDef, value: FieldValue) => {
@@ -84,6 +89,11 @@ function ConfigForm({ config }: { config: FullConfig }) {
       const next = { ...prev }
       if (isChanged(def, value, baseline[def.key])) next[def.key] = value
       else delete next[def.key]
+      if (def.key === 'spoof_mode') {
+        for (const f of CONFIG_FIELDS) {
+          if (!isFieldVisible(f, String(value))) delete next[f.key]
+        }
+      }
       return next
     })
   }
@@ -133,18 +143,20 @@ function ConfigForm({ config }: { config: FullConfig }) {
           </CardHeader>
           <CardContent>
             <div className='grid gap-x-6 gap-y-5 sm:grid-cols-2 xl:grid-cols-3'>
-              {group.fields.map((def) => (
-                <ConfigField
-                  key={def.key}
-                  def={def}
-                  value={valueOf(def)}
-                  changed={def.key in draft}
-                  error={errors.get(def.key)}
-                  disabled={save.isPending}
-                  tokenSet={config.derived.cdn_api_token_set}
-                  onChange={(value) => setValue(def, value)}
-                />
-              ))}
+              {group.fields
+                .filter((def) => isFieldVisible(def, spoofMode))
+                .map((def) => (
+                  <ConfigField
+                    key={def.key}
+                    def={def}
+                    value={valueOf(def)}
+                    changed={def.key in draft}
+                    error={errors.get(def.key)}
+                    disabled={save.isPending}
+                    tokenSet={config.derived.cdn_api_token_set}
+                    onChange={(value) => setValue(def, value)}
+                  />
+                ))}
             </div>
           </CardContent>
         </Card>

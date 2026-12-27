@@ -3,7 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { type Messages, t } from '@/i18n'
 import { api, type ListResponse, type QueryValue, type Schema } from '@/lib/api'
 import { parseUTC, toUTCText } from '@/lib/format'
-import { type ImagesSearch, PAGE_SIZE } from './search'
+import { type ImageSort, type ImagesSearch, PAGE_SIZE } from './search'
 
 /** 图片列表 / 详情项(对应 /api/admin/images 响应)。 */
 export type ImageItem = Schema<'Image'>
@@ -36,7 +36,9 @@ export interface ImageListParams {
   since?: string // UTC 文本,闭区间下界
   until?: string // UTC 文本,开区间上界
   exempt?: 1
+  private?: boolean
   tag?: string
+  sort?: ImageSort
 }
 
 /** 单次批量删除的张数上限,与后端一致,超限整请求 400。 */
@@ -66,7 +68,9 @@ export function toListParams(s: ImagesSearch): ImageListParams {
     since: s.since ? toUTCText(localDayStart(s.since)) : undefined,
     until: s.until ? toUTCText(localDayStart(s.until, 1)) : undefined,
     exempt: s.exempt ? 1 : undefined,
+    private: s.private,
     tag: s.tag,
+    sort: s.sort === 'created_at' ? undefined : s.sort,
   }
 }
 
@@ -144,6 +148,12 @@ export const deleteImage = (id: string) => api.delete(`/api/admin/images/${id}`)
 export const batchDeleteImages = (ids: string[]) =>
   api.post<BatchDeleteResult>('/api/admin/images/batch-delete', { ids })
 
+export type BatchPatchRequest = Schema<'BatchPatchRequest'>
+export type BatchPatchResult = Schema<'BatchPatchResult'>
+
+export const batchPatchImages = (body: BatchPatchRequest) =>
+  api.post<BatchPatchResult>('/api/admin/images/batch-patch', body)
+
 /** 私有图的签名链接(POST /api/admin/images/{id}/signed-url)。 */
 export interface SignedURL {
   url: string
@@ -155,11 +165,12 @@ export const signImageURL = (id: string, ttlSeconds: number) =>
     ttl_seconds: ttlSeconds,
   })
 
-/** 上传可选项;ttl 为秒数字符串或 "never",缺省跟随用户 / 站点默认;exif 缺省跟随站点默认;private 为 true 时作为私有图保存。 */
+/** 上传可选项;ttl 为秒数字符串或 "never",缺省跟随用户 / 站点默认;exif 缺省跟随站点默认;private 为 true 时作为私有图保存;tags 挂在图片属主名下。 */
 export interface UploadOptions {
   ttl?: string
   exif?: ExifPolicy
   private?: boolean
+  tags?: string[]
 }
 
 export const uploadFile = (file: File, name: string, opts: UploadOptions) => {
@@ -168,6 +179,9 @@ export const uploadFile = (file: File, name: string, opts: UploadOptions) => {
   if (opts.ttl !== undefined) fd.append('ttl', opts.ttl)
   if (opts.exif !== undefined) fd.append('exif_policy', opts.exif)
   if (opts.private) fd.append('private', 'true')
+  if (opts.tags) {
+    for (const tag of opts.tags) fd.append('tags', tag)
+  }
   return api.form<UploadResult>('/api/admin/upload', fd)
 }
 
@@ -177,6 +191,7 @@ export const uploadFromURL = (url: string, opts: UploadOptions) =>
     ...(opts.ttl !== undefined ? { ttl: opts.ttl } : {}),
     ...(opts.exif !== undefined ? { exif_policy: opts.exif } : {}),
     ...(opts.private ? { private: true } : {}),
+    ...(opts.tags && opts.tags.length > 0 ? { tags: opts.tags } : {}),
   })
 
 /** 删除确认文案:宽限为 0 或配置未加载时不承诺不存在的宽限期。 */

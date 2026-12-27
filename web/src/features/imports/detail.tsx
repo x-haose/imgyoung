@@ -1,5 +1,7 @@
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
+import { t } from '@/i18n'
 import { ArrowLeft, PackageOpen } from 'lucide-react'
 import { hasStatus } from '@/lib/errors'
 import { formatRelativeTime } from '@/lib/format'
@@ -9,8 +11,15 @@ import { Page } from '@/components/layout/page'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { QueryState } from '@/components/query-state'
+import { imagesQueryKey } from '@/features/images/data'
+import { tagsQueryKey } from '@/features/images/tags'
 import { JobActions } from './actions'
-import { importQueryOptions, type ImportJob, isRunning } from './data'
+import {
+  importQueryOptions,
+  type ImportJob,
+  type ImportStatus,
+  isRunning,
+} from './data'
 import { FailuresTable } from './failures-table'
 import { HostPicker } from './host-picker'
 import { ImportingPanel, ScanningPanel } from './progress-panels'
@@ -25,9 +34,26 @@ const route = getRouteApi('/_authenticated/imports/$id')
 export function ImportDetail() {
   const m = useMessages().imports
   const { id } = route.useParams()
+  const queryClient = useQueryClient()
   const query = useQuery(importQueryOptions(id))
   const job = query.data
   const { user } = useSession()
+
+  // 任务从进行中落定为结束状态时,同步失效图片与标签缓存。
+  const prevStatus = useRef<ImportStatus | undefined>(undefined)
+  useEffect(() => {
+    const status = job?.status
+    if (
+      prevStatus.current &&
+      isRunning(prevStatus.current) &&
+      status &&
+      !isRunning(status)
+    ) {
+      void queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+      void queryClient.invalidateQueries({ queryKey: tagsQueryKey })
+    }
+    prevStatus.current = status
+  }, [job?.status, queryClient])
 
   return (
     <Page
@@ -38,7 +64,7 @@ export function ImportDetail() {
             <ImportStatusBadge status={job.status} />
             {m.mode[job.mode]} · {formatRelativeTime(job.created_at)}
             {job.user_id !== user.id &&
-              ` · ${m.detail.owner}：${job.user_name}`}
+              ` · ${t(m.detail.ownerLabel, { name: job.user_name })}`}
           </span>
         )
       }

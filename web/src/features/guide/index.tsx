@@ -41,7 +41,7 @@ export function Guide() {
     '  -F "file=@photo.png" \\',
     `  ${origin}/api/upload`,
   ].join('\n')
-  const responseExample = `{\n  "id": "${SAMPLE_ID}",\n  "url": "${origin}/i/${SAMPLE_ID}"\n}`
+  const responseExample = `{\n  "id": "${SAMPLE_ID}",\n  "url": "${origin}/i/${SAMPLE_ID}",\n  "private": false\n}`
   const urlFetchExample = [
     'curl -H "Authorization: Bearer <token>" \\',
     '  -H "Content-Type: application/json" \\',
@@ -94,6 +94,9 @@ export function Guide() {
               { key: 'file', value: m.guide.fields.file },
               { key: 'ttl', value: m.guide.fields.ttl },
               { key: 'exif_policy', value: m.guide.fields.exifPolicy },
+              { key: 'private', value: m.guide.fields.private },
+              { key: 'signed_ttl', value: m.guide.fields.signedTtl },
+              { key: 'tags', value: m.guide.fields.tags },
               { key: 'Idempotency-Key', value: m.guide.fields.idempotencyKey },
             ]}
           />
@@ -164,6 +167,11 @@ export function Guide() {
                 key: 'ttl / exif_policy',
                 value: m.guide.urlFetchFields.ttlAndExif,
               },
+              {
+                key: 'private / signed_ttl',
+                value: m.guide.urlFetchFields.privacy,
+              },
+              { key: 'tags', value: m.guide.urlFetchFields.tags },
             ]}
           />
           <Alert className='border-warning/40 bg-warning/10'>

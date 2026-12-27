@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import {
+  ChevronDown,
   CircleCheck,
   CircleX,
   Copy,
   ImagePlus,
   Link2,
   Loader2,
+  Lock,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { copyText } from '@/lib/clipboard'
+import { formatTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useMessages } from '@/context/locale-provider'
 import { useServerConfig } from '@/hooks/use-server-config'
@@ -21,9 +25,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { type UploadOptions } from './data'
+import { copyFormats, type UploadOptions } from './data'
+import { tagsQueryKey } from './tags'
 import {
   defaultOptionsDraft,
   draftToOptions,
@@ -49,15 +60,19 @@ export function UploadDialog({
 }: UploadDialogProps) {
   const m = useMessages()
   const config = useServerConfig()
-  const queue = useUploadQueue(onUploaded)
+  const queryClient = useQueryClient()
+  const handleSettled = useCallback(() => {
+    onUploaded()
+    void queryClient.invalidateQueries({ queryKey: tagsQueryKey })
+  }, [onUploaded, queryClient])
+  const queue = useUploadQueue(handleSettled)
   const [draft, setDraft] = useState<OptionsDraft>(defaultOptionsDraft)
   const [sourceURL, setSourceURL] = useState('')
   const [fetching, setFetching] = useState(false)
 
-  /** 当前选项;自定义档未填小时数时拒绝。 */
+  /** 当前选项;自定义档未填小时数或标签超出限制时拒绝。 */
   const options = useCallback(
-    (): UploadOptions | null =>
-      draftToOptions(draft, m.images.ttlCustomRequired),
+    (): UploadOptions | null => draftToOptions(draft, m.images),
     [draft, m]
   )
 
@@ -151,6 +166,7 @@ export function UploadDialog({
 
         <UploadOptionsFields
           showPrivate
+          showTags
           draft={draft}
           onChange={setDraft}
           footnote={m.images.appliesLater}
@@ -226,8 +242,19 @@ function EntryList({
 }) {
   const m = useMessages()
   const settled = entries.some((e) => e.status !== 'uploading')
+  const doneUrls = entries
+    .filter((e) => e.status === 'done' && Boolean(e.url))
+    .map((e) => e.url as string)
   const copy = async (url: string) => {
     if (await copyText(url)) toast.success(m.images.linkCopied)
+  }
+  const copyAll = async (label: string, build: (u: string) => string) => {
+    const text = doneUrls.map(build).join('\n')
+    if (await copyText(text)) {
+      toast.success(
+        t(m.images.copiedAllAs, { count: doneUrls.length, format: label })
+      )
+    }
   }
   return (
     <div className='space-y-2'>
@@ -238,11 +265,21 @@ function EntryList({
             className='flex items-center gap-3 rounded-lg border px-3 py-2'
           >
             <StatusIcon status={e.status} />
-            <div className='min-w-0 flex-1'>
+            <div className='min-w-0 flex-1 space-y-0.5'>
               <p className='truncate text-sm'>{e.name}</p>
               {e.url && (
                 <p className='truncate font-mono text-xs text-muted-foreground'>
                   {e.url}
+                </p>
+              )}
+              {e.private && e.expiresAt && (
+                <p className='flex items-center gap-1 text-xs text-muted-foreground'>
+                  <Lock className='size-3 shrink-0' />
+                  <span>
+                    {t(m.images.uploadSignedExpires, {
+                      time: formatTime(e.expiresAt),
+                    })}
+                  </span>
                 </p>
               )}
               {e.error && <p className='text-xs text-destructive'>{e.error}</p>}
@@ -262,7 +299,28 @@ function EntryList({
         ))}
       </ul>
       {settled && (
-        <div className='flex justify-end'>
+        <div className='flex items-center justify-end gap-2'>
+          {doneUrls.length >= 2 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant='outline' size='sm'>
+                  <Copy />
+                  {m.images.copyAllLinks}
+                  <ChevronDown className='opacity-60' />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align='end'>
+                {copyFormats.map((f) => (
+                  <DropdownMenuItem
+                    key={f.key}
+                    onClick={() => void copyAll(f.label, f.build)}
+                  >
+                    {f.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <Button variant='ghost' size='sm' onClick={onClear}>
             {m.images.clearList}
           </Button>

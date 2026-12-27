@@ -8,6 +8,8 @@ export interface UploadEntry {
   name: string // 文件名或转存地址
   status: 'uploading' | 'done' | 'error'
   url?: string // 成功后的绝对访问地址
+  private?: boolean // 是否为私有图
+  expiresAt?: string // 私有图签名链接的到期时刻(UTC 文本)
   error?: string // 失败时的后端文案
 }
 
@@ -49,7 +51,12 @@ function createUploadQueue() {
       uploadFile(job.file, job.name, job.opts)
         .then((res) => {
           anySucceeded = true
-          patch(job.uid, { status: 'done', url: res.url })
+          patch(job.uid, {
+            status: 'done',
+            url: res.url,
+            private: res.private,
+            expiresAt: res.expires_at,
+          })
         })
         .catch((err: unknown) => {
           patch(job.uid, { status: 'error', error: errorMessage(err) })
@@ -83,7 +90,12 @@ function createUploadQueue() {
       const uid = add(url)
       try {
         const res = await uploadFromURL(url, opts)
-        patch(uid, { status: 'done', url: res.url })
+        patch(uid, {
+          status: 'done',
+          url: res.url,
+          private: res.private,
+          expiresAt: res.expires_at,
+        })
         onSettled()
         return true
       } catch (err) {

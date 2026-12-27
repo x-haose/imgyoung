@@ -45,6 +45,7 @@ export const channels = {
     colAttempts: 'Attempts',
     colReason: 'Failure reason',
     colSize: 'Size',
+    colMime: 'Type',
     colUpdated: 'Updated',
     noImage: 'No image',
     noImageHint: 'No image references it any more; waiting to be reclaimed',
@@ -59,8 +60,12 @@ export const channels = {
     retryHint:
       'Moves failed replicas back to pending and requeues them; they fail again if the channel is unhealthy right now',
     retryDeleting: 'The channel is being cleaned up and cannot be retried',
+    retryNoFailed: 'No failed replicas to retry',
     retried: '{count} failed replicas moved back to pending',
+    retriedUnqueued:
+      '{count} failed replicas moved back to pending; the next periodic reconciliation will queue them',
   },
+  actionReplicas: 'Replica list',
   actionCheck: 'Probe again',
   actionRemoveNow: 'Remove now',
   actionExportConfig: 'Export rclone config',

@@ -20,11 +20,18 @@ export const channelKeys = {
   templates: ['channel-templates'] as const,
 }
 
+/** 渠道处于排空或副本补齐中时的自动轮询间隔(毫秒)。 */
+const CHANNEL_POLL_INTERVAL_MS = 3000
+
 export const channelsQueryOptions = () =>
   queryOptions({
     queryKey: channelKeys.list(),
     queryFn: async () =>
       (await api.get<ListResponse<ChannelItem>>('/api/admin/channels')).items,
+    refetchInterval: (query) =>
+      query.state.data?.some((c) => c.deleting || c.replicas.pending > 0)
+        ? CHANNEL_POLL_INTERVAL_MS
+        : false,
   })
 
 /** 模板清单是编译期常量,会话期内只取一次。 */
@@ -124,16 +131,19 @@ export function useInvalidateChannels() {
 /** 渠道上的一份副本(按物理图)。 */
 export type ChannelReplica = Schema<'ChannelReplica'>
 
-/** 副本清单的状态过滤;缺省为全部。 */
-export type ReplicaFilter = 'failed' | 'pending' | 'done'
+/** 后端支持的状态过滤值;缺省为全部。 */
+export type ReplicaStateFilter = 'failed' | 'pending' | 'done'
+
+/** 副本清单面板的过滤档位(含全部)。 */
+export type ReplicaFilter = ReplicaStateFilter | 'all'
 
 export interface ReplicaListParams {
-  state?: ReplicaFilter
+  state?: ReplicaStateFilter
   page: number
   page_size: number
 }
 
-/** 渠道副本分页清单,最近有变化的在前。 */
+/** 渠道副本分页清单,最近有变化的在前;当前页存在待补或补齐中条目时自动轮询。 */
 export const replicasQueryOptions = (id: number, params: ReplicaListParams) =>
   queryOptions({
     queryKey: [...channelKeys.all, 'replicas', id, params] as const,
@@ -143,6 +153,12 @@ export const replicasQueryOptions = (id: number, params: ReplicaListParams) =>
         params as unknown as Record<string, QueryValue>
       ),
     placeholderData: keepPreviousData,
+    refetchInterval: (query) =>
+      query.state.data?.items.some(
+        (r) => r.state === 'pending' || r.state === 'uploading'
+      )
+        ? CHANNEL_POLL_INTERVAL_MS
+        : false,
   })
 
 /** 把渠道上失败的副本改回待补并重新排队;返回改回的数量。 */

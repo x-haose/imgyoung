@@ -6,6 +6,8 @@ import { toast } from 'sonner'
 import { useMessages } from '@/context/locale-provider'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { imagesQueryKey } from '@/features/images/data'
+import { tagsQueryKey } from '@/features/images/tags'
 import {
   canRetry,
   cancelImport,
@@ -29,7 +31,11 @@ export function JobActions({
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState<Confirming>(null)
-  const refresh = () => queryClient.invalidateQueries({ queryKey: importsKey })
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: importsKey })
+    void queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+    void queryClient.invalidateQueries({ queryKey: tagsQueryKey })
+  }
 
   const cancel = useMutation({
     mutationFn: () => cancelImport(job.id),

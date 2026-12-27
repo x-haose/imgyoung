@@ -93,7 +93,7 @@ function CreateForm({ onCancel }: { onCancel: () => void }) {
   })
 
   const submit = () => {
-    const options = draftToOptions(draft.options, m.images.ttlCustomRequired)
+    const options = draftToOptions(draft.options, m.images)
     if (options) create.mutate(toRequest(draft, options, d.pastedName))
   }
   const submitLabel = {

@@ -64,6 +64,8 @@ type ImageDetailSheetProps = {
   id: string | undefined // 当前打开的图片;undefined 为关闭
   isAdmin: boolean
   onClose: () => void
+  onTagClick?: (tag: string) => void // 点击标签名按该标签筛选列表
+  onDeleted?: (id: string) => void // 删除后通知父组件清理选中项
 }
 
 /** 图片详情抽屉:预览、分享链接、元数据、有效期 / 豁免管理、副本分布与删除。 */
@@ -71,6 +73,8 @@ export function ImageDetailSheet({
   id,
   isAdmin,
   onClose,
+  onTagClick,
+  onDeleted,
 }: ImageDetailSheetProps) {
   // 关闭动画期间仍渲染上一张的内容,避免抽屉滑出时先变空白。
   const [shownId, setShownId] = useState(id)
@@ -80,7 +84,13 @@ export function ImageDetailSheet({
     <Sheet open={id !== undefined} onOpenChange={(o) => !o && onClose()}>
       <SheetContent className='w-full gap-0 p-0 sm:max-w-lg'>
         {shownId && (
-          <DetailBody id={shownId} isAdmin={isAdmin} onClose={onClose} />
+          <DetailBody
+            id={shownId}
+            isAdmin={isAdmin}
+            onClose={onClose}
+            onTagClick={onTagClick}
+            onDeleted={onDeleted}
+          />
         )}
       </SheetContent>
     </Sheet>
@@ -91,10 +101,14 @@ function DetailBody({
   id,
   isAdmin,
   onClose,
+  onTagClick,
+  onDeleted,
 }: {
   id: string
   isAdmin: boolean
   onClose: () => void
+  onTagClick?: (tag: string) => void
+  onDeleted?: (id: string) => void
 }) {
   const m = useMessages()
   const config = useServerConfig()
@@ -114,13 +128,20 @@ function DetailBody({
     mutationFn: () => deleteImage(id),
     onSuccess: () => {
       toast.success(m.images.deleted)
-      queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+      void queryClient.invalidateQueries({ queryKey: imagesQueryKey })
+      void queryClient.invalidateQueries({ queryKey: tagsQueryKey })
+      onDeleted?.(id)
       onClose()
     },
   })
 
   const image = query.data
   const url = image ? shareURL(image.url, config?.base_url) : ''
+  const originalHref = image
+    ? image.private
+      ? `/api/admin/images/${encodeURIComponent(image.id)}/thumb`
+      : url
+    : ''
 
   return (
     <>
@@ -136,7 +157,7 @@ function DetailBody({
             {image && (
               <>
                 <a
-                  href={url}
+                  href={originalHref}
                   target='_blank'
                   rel='noreferrer'
                   title={m.images.openOriginal}
@@ -149,11 +170,21 @@ function DetailBody({
                   />
                 </a>
                 {image.private ? (
-                  <SignedLinks id={image.id} baseURL={config?.base_url} />
+                  <SignedLinks
+                    key={image.id}
+                    id={image.id}
+                    baseURL={config?.base_url}
+                    widths={config?.process_widths}
+                  />
                 ) : (
                   <ShareLinks url={url} widths={config?.process_widths} />
                 )}
-                <MetaList image={image} isAdmin={isAdmin} patch={patch} />
+                <MetaList
+                  image={image}
+                  isAdmin={isAdmin}
+                  patch={patch}
+                  onTagClick={onTagClick}
+                />
                 <ReplicaList replicas={image.replicas} />
               </>
             )}
@@ -318,10 +349,12 @@ function MetaList({
   image,
   isAdmin,
   patch,
+  onTagClick,
 }: {
   image: ImageDetail
   isAdmin: boolean
   patch: PatchMutation
+  onTagClick?: (tag: string) => void
 }) {
   const m = useMessages()
   return (
@@ -371,6 +404,7 @@ function MetaList({
           tags={image.tags}
           disabled={patch.isPending}
           onChange={(tags) => patch.mutate({ tags })}
+          onTagClick={onTagClick}
         />
       </Row>
       <Row label={m.images.privateRow} help={m.images.privateHelp}>
