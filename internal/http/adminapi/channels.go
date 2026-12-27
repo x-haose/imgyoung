@@ -1,7 +1,6 @@
 package adminapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,7 +170,7 @@ func (h *Handlers) HandleChannelCreate(w http.ResponseWriter, r *http.Request) {
 		h.writeChannelSaveError(w, err, "创建渠道失败", "name", req.Name)
 		return
 	}
-	h.kickReplication(r.Context(), req.Name)
+	h.kickReplication(req.Name)
 	h.cfg.Logger.Info("渠道已创建", "id", channelID, "name", req.Name, "encrypted", encrypted)
 	h.recordAudit(r.Context(), audit.ActionChannelCreate, strconv.FormatInt(channelID, 10),
 		fmt.Sprintf("name=%s encrypted=%v", req.Name, encrypted))
@@ -179,19 +178,14 @@ func (h *Handlers) HandleChannelCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // kickReplication 后台唤醒补齐管道,消化新渠道随创建播种的存量 pending 行。
-// @Description: 异步执行——存量大时入队耗时,不拖创建请求;唤醒失败无害,
-// pending 行由定期对账兜底(围栏设计)。
-// @param name 渠道名(仅日志用)
-func (h *Handlers) kickReplication(ctx context.Context, name string) {
+// @Description: 异步对账由补齐子系统按自身生命周期管控,停机取消时立即收敛;
+// 唤醒失败无害,pending 行由定期对账兜底(围栏设计)。
+// @param name 渠道名
+func (h *Handlers) kickReplication(name string) {
 	if h.cfg.Replicator == nil {
 		return
 	}
-	bg := context.WithoutCancel(ctx)
-	go func() {
-		if err := h.cfg.Replicator.Reconcile(bg); err != nil {
-			h.cfg.Logger.Warn("新渠道补齐唤醒未完成,由定期对账兜底", "channel", name, "err", err)
-		}
-	}()
+	h.cfg.Replicator.KickReconcile(name)
 }
 
 // HandleChannelUpdate 编辑渠道:配置整体替换,encrypted 不可变;成功返回最新描述。

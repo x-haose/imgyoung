@@ -48,8 +48,8 @@ type ChannelAdmin interface {
 
 // ReplicationKicker 副本补齐管道的唤醒入口(由 replication.Runner 实现)。
 type ReplicationKicker interface {
-	// Reconcile 扫描全部未完成副本并重新入队(幂等,按参数去重)。
-	Reconcile(ctx context.Context) error
+	// KickReconcile 在后台异步触发一次对账扫描,消化新建渠道播种的待补副本行。
+	KickReconcile(channelName string)
 	// EnqueueChannelDrain 为清理中的渠道入队排空任务(幂等,按参数去重)。
 	EnqueueChannelDrain(ctx context.Context, channelID int64) error
 	// EnqueueBackfill 为一个渠道上指定的副本入队补课任务(幂等,按参数去重)。

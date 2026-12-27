@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
@@ -40,27 +42,57 @@ func loadContract() error {
 	return nil
 }
 
-// contractCovers 判定路径是否在文档校验范围内:API、健康检查与短 ID 图片入口。
-// @Description: /o/ 的对象键可含斜杠,与路径模板无法逐段匹配;S3 协议面是 XML 协议、SPA 是页面,均不在文档内。
+// contractCovers 判定路径是否在文档校验范围内:API、健康检查、短 ID 图片入口与单段 S3 对象键入口。
+// @Description: /o/{user_id}/{object_key} 在对象键不含斜杠时与路径模板逐段匹配;含斜杠的多段对象键无法与路径模板逐段匹配,
+// S3 协议面是 XML 协议、SPA 是页面,均不在文档内。
 // @param path 请求路径
 // @return 在范围内为 true
 func contractCovers(path string) bool {
-	return path == "/healthz" || strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/i/")
+	if path == "/healthz" || strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/i/") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(path, "/o/"); ok {
+		user, key, hasSlash := strings.Cut(rest, "/")
+		return hasSlash && user != "" && key != "" && !strings.Contains(key, "/")
+	}
+	return false
 }
 
-// contractTransport 在真实传输之上按 OpenAPI 文档校验每条响应:状态码须在文档内,
-// 响应体须符合其 schema;不符即记为用例失败。文档之外的路径回 404 视为正常(未知路径本就该 404)。
+// contractTransport 在真实传输之上按 OpenAPI 文档双向校验请求与响应:服务端已接受(状态码 < 400)的请求须符合请求契约,
+// 每条响应的状态码与正文须符合响应 schema;不符即记为用例失败。文档之外的路径回 404 视为正常(未知路径本就该 404)。
 type contractTransport struct {
 	t *testing.T // 违约时记失败的用例
 }
 
-// RoundTrip 发出请求并校验响应;校验器读完响应体后会原样放回,调用方照常读取。
+// RoundTrip 发出请求并校验请求与响应;校验器读完响应体后会原样放回,调用方照常读取。
 // @param req 请求
 // @return 响应与传输错误
 func (c contractTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	covered := contractCovers(req.URL.Path)
+	var reqBody []byte
+	if covered && req.Body != nil && req.Body != http.NoBody {
+		raw, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		reqBody = raw
+		req.Body = io.NopCloser(bytes.NewReader(reqBody))
+	}
 	resp, err := http.DefaultTransport.RoundTrip(req)
-	if err != nil || !contractCovers(req.URL.Path) {
+	if err != nil || !covered {
 		return resp, err
+	}
+	if resp.StatusCode < http.StatusBadRequest &&
+		!strings.HasPrefix(req.Header.Get("Content-Type"), "multipart/form-data") {
+		vreq := req.Clone(req.Context())
+		if reqBody != nil {
+			vreq.Body = io.NopCloser(bytes.NewReader(reqBody))
+		}
+		if ok, reqViolations := contract.ValidateHttpRequest(vreq); !ok {
+			c.t.Errorf("服务端接受了不符合接口文档的请求:%s %s → %d\n%s",
+				req.Method, req.URL.Path, resp.StatusCode, describeViolations(reqViolations))
+		}
 	}
 	ok, violations := contract.ValidateHttpResponse(req, resp)
 	if ok || (resp.StatusCode == http.StatusNotFound && onlyPathMissing(violations)) {

@@ -144,7 +144,9 @@ func (h *Handlers) HandleUserResetPassword(w http.ResponseWriter, r *http.Reques
 		Password string `json:"password"` // 新明文密码
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, userBodyLimit)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.InvalidBody)
 		return
 	}
