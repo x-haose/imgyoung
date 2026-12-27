@@ -1594,7 +1594,7 @@ export interface components {
             private?: boolean;
             /** @description 仅私有图使用：响应里签名链接的有效秒数，规则同表单上传的 `signed_ttl` */
             signed_ttl?: number | string;
-            /** @description 挂在这张图上的标签。标签名去首尾空白后 1 到 32 个字符，不含控制字符，最多 20 个；标签挂在图片属主名下 */
+            /** @description 挂在这张图上的标签。标签名去首尾空白后 1 到 32 个字符，不含控制字符，重复项合并后最多 20 个；标签挂在图片属主名下 */
             tags?: string[];
         };
         LoginRequest: {
@@ -2312,7 +2312,7 @@ export interface components {
             cleanup_exempt?: boolean;
             /** @description 设为私有或改回公开。私有开关每变一次，此前签发的签名链接全部失效；改回公开后原来的公开链接可用 */
             private?: boolean;
-            /** @description 整体替换这张图的标签，空数组清除全部标签。标签名去首尾空白后 1 到 32 个字符，不含控制字符，最多 20 个；标签挂在图片属主名下 */
+            /** @description 整体替换这张图的标签，空数组清除全部标签。标签名去首尾空白后 1 到 32 个字符，不含控制字符，重复项合并后最多 20 个；标签挂在图片属主名下 */
             tags?: string[];
         };
         BatchDeleteRequest: {
@@ -3223,7 +3223,7 @@ export interface components {
                     private?: "true" | "false";
                     /** @description 仅私有图使用：响应里签名链接的有效秒数，1 到 31536000（365 天）的整数；缺省为 86400（24 小时） */
                     signed_ttl?: string;
-                    /** @description 挂在这张图上的标签，可重复传入多个 `tags` 表单字段。标签名去首尾空白后 1 到 32 个字符，不含控制字符，最多 20 个；标签挂在图片属主名下 */
+                    /** @description 挂在这张图上的标签，可重复传入多个 `tags` 表单字段。标签名去首尾空白后 1 到 32 个字符，不含控制字符，重复项合并后最多 20 个；标签挂在图片属主名下 */
                     tags?: string[];
                 };
             };

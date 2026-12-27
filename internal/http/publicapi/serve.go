@@ -14,6 +14,7 @@ import (
 	"github.com/x-haose/imgyoung/internal/core/channel"
 	"github.com/x-haose/imgyoung/internal/http/httpx"
 	"github.com/x-haose/imgyoung/internal/http/middleware"
+	"github.com/x-haose/imgyoung/internal/infra/config"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 	"github.com/x-haose/imgyoung/internal/infra/errcode"
 	"github.com/x-haose/imgyoung/internal/infra/signedurl"
@@ -83,23 +84,27 @@ func (h *Handlers) serveImageID(w http.ResponseWriter, r *http.Request, imageID 
 	if row.Private != 0 {
 		cache = cachePrivate
 	}
-	// 按需处理:解析档位参数,命中则走处理路径(即便 redirect 省流量模式也强制代理)。
+	// 单次访问请求只取一份配置快照:启用按需处理时取处理服务的快照口,保证档位校验、ETag 与编码参数严格同源。
+	var set config.Settings
 	var req variantRequest
 	if h.cfg.Variants != nil {
-		if req, err = h.parseVariantRequest(r, row.Mime); err != nil {
+		set = h.cfg.Variants.Settings()
+		if req, err = parseVariantRequest(r, set, row.Mime); err != nil {
 			httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.VariantParamsInvalid)
 			return
 		}
+	} else {
+		set = h.cfg.Settings()
 	}
 	if a.touch && r.Method == http.MethodGet {
 		// 真实公开访问:记活跃度(仅内存,批量落库)。
 		h.cfg.Activity.Touch(imageID)
 	}
 	if req.process {
-		h.serveVariant(w, r, row, req, cache)
+		h.serveVariant(w, r, set, row, req, cache)
 		return
 	}
-	h.serveOriginal(w, r, row, originalOpts{varyAccept: req.varyAccept, cache: cache})
+	h.serveOriginal(w, r, set, row, originalOpts{varyAccept: req.varyAccept, cache: cache})
 }
 
 // mayViewPrivate 判断这次请求能否看这张私有图。
@@ -139,9 +144,11 @@ func (h *Handlers) mayViewPrivate(r *http.Request, row sqlc.GetImageBlobRow, a i
 // 302 直链,否则"临时降级"会被当作规范内容永久绑定到带处理参数的 URL(缓存投毒),故跳过 304/302,改 no-store。
 // @param w 响应写入器
 // @param r 请求
+// @param set 本次请求生效的配置快照
 // @param row 引用与物理图信息
 // @param o 响应维度
-func (h *Handlers) serveOriginal(w http.ResponseWriter, r *http.Request, row sqlc.GetImageBlobRow, o originalOpts) {
+func (h *Handlers) serveOriginal(w http.ResponseWriter, r *http.Request, set config.Settings,
+	row sqlc.GetImageBlobRow, o originalOpts) {
 	etag := `"` + row.Sha256 + `"`
 	if !o.degraded && r.Header.Get("If-None-Match") == etag {
 		writeNotModified(w, etag, o.cache, o.varyAccept)
@@ -152,7 +159,7 @@ func (h *Handlers) serveOriginal(w http.ResponseWriter, r *http.Request, row sql
 		return
 	}
 	// 302 省流量模式:候选中允许直链且非加密的渠道直接重定向;无直链候选则回退代理。
-	if !o.degraded && o.cache != cachePrivate && h.cfg.Settings().AccessMode == "redirect" &&
+	if !o.degraded && o.cache != cachePrivate && set.AccessMode == "redirect" &&
 		redirectToDirectLink(w, r, candidates, row.StorageKey) {
 		return
 	}

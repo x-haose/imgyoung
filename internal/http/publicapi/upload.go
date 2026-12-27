@@ -120,6 +120,11 @@ func (h *Handlers) parseUploadTags(w http.ResponseWriter, raw []string) ([]strin
 	if len(raw) == 0 {
 		return nil, true
 	}
+	if len(raw) > maxTagParts {
+		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.TagTooMany,
+			"max", strconv.Itoa(tags.MaxPerImage))
+		return nil, false
+	}
 	norm, err := tags.Normalize(raw)
 	if err != nil {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.TagInvalid,

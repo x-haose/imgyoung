@@ -153,8 +153,8 @@ func TestChannelUpdate(t *testing.T) {
 	const longAgo = "2000-01-01 00:00:00"
 	execInstanceDB(t, inst, "UPDATE channels SET bound_at = ? WHERE id = ?", longAgo, id)
 
-	updated := adminReq(t, client, csrf, http.MethodPut, url,
-		fmt.Sprintf(`{"name":"edited","driver":"local","priority":500,"config":{"path":%q}}`, dir))
+	const editFmt = `{"name":"edited","driver":"local","priority":500,"allow_direct_link":false,"config":{"path":%q}}`
+	updated := adminReq(t, client, csrf, http.MethodPut, url, fmt.Sprintf(editFmt, dir))
 	info := decodeChannelInfo(t, updated, http.StatusOK)
 	if info.Name != "edited" || info.Priority != 500 || !info.Healthy || info.LastCheckedAt == "" {
 		t.Fatalf("编辑响应异常: %+v", info)
@@ -185,8 +185,7 @@ func TestChannelUpdate(t *testing.T) {
 	}
 
 	editedAt := time.Now().UTC().Truncate(time.Second).Format(dbTimeLayout)
-	moved := adminReq(t, client, csrf, http.MethodPut, url,
-		fmt.Sprintf(`{"name":"edited","driver":"local","priority":500,"config":{"path":%q}}`, t.TempDir()))
+	moved := adminReq(t, client, csrf, http.MethodPut, url, fmt.Sprintf(editFmt, t.TempDir()))
 	code = moved.StatusCode
 	_ = moved.Body.Close()
 	if code != http.StatusOK {

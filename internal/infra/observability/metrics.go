@@ -4,7 +4,9 @@
 package observability
 
 import (
+	"maps"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -15,12 +17,36 @@ import (
 // namespace 全部指标的统一前缀。
 const namespace = "imgyoung"
 
+// channelStorageCollector 以原子不可变快照暴露各渠道逻辑存储用量,避免并发抓取观察到清空中的残缺序列。
+type channelStorageCollector struct {
+	desc   *prometheus.Desc                   // 指标描述符
+	totals atomic.Pointer[map[string]float64] // 当前在册渠道用量只读快照
+}
+
+// Describe 向注册表上报指标描述符。
+// @param ch 描述符通道
+func (c *channelStorageCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.desc
+}
+
+// Collect 读取单次原子快照并输出全部在册渠道的逻辑存储字节数。
+// @param ch 指标输出通道
+func (c *channelStorageCollector) Collect(ch chan<- prometheus.Metric) {
+	snap := c.totals.Load()
+	if snap == nil {
+		return
+	}
+	for channel, bytes := range *snap {
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, bytes, channel)
+	}
+}
+
 // Metrics 持有独立 Prometheus 注册表与内置指标;自身并发安全。
 type Metrics struct {
 	reg            *prometheus.Registry     // 独立注册表(不用全局默认,避免测试/多实例串扰)
 	httpRequests   *prometheus.CounterVec   // 按方法/路由模板/状态码计数的请求总量
 	httpDuration   *prometheus.HistogramVec // 按方法/路由模板的请求时延分布
-	channelStorage *prometheus.GaugeVec     // 各渠道逻辑存储用量(字节),按渠道名
+	channelStorage *channelStorageCollector // 各渠道逻辑存储用量(字节),按在册快照原子替换
 	uploadDuration *prometheus.HistogramVec // 上传管道耗时分布,按结果
 	channelPuts    *prometheus.CounterVec   // 向渠道写对象的次数,按渠道名与成败
 	variantLookups *prometheus.CounterVec   // 衍生图缓存查找次数,按命中与否
@@ -41,10 +67,13 @@ func New() *Metrics {
 		Namespace: namespace, Subsystem: "http", Name: "request_duration_seconds",
 		Help: "HTTP 请求处理时延(秒),按方法、路由模板。", Buckets: prometheus.DefBuckets,
 	}, []string{"method", "route"})
-	channelStorage := prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace, Subsystem: "channel", Name: "storage_bytes",
-		Help: "各渠道逻辑存储用量(字节,按已就绪副本的图片大小求和)。",
-	}, []string{"channel"})
+	channelStorage := &channelStorageCollector{
+		desc: prometheus.NewDesc(
+			prometheus.BuildFQName(namespace, "channel", "storage_bytes"),
+			"各渠道逻辑存储用量(字节,按已就绪副本的图片大小求和)。",
+			[]string{"channel"}, nil,
+		),
+	}
 	uploadDuration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace, Subsystem: "upload", Name: "duration_seconds",
 		Help:    "上传管道耗时(秒),按结果:ok / rejected(输入或配额不合规)/ failed(基础设施失败)。",
@@ -100,20 +129,14 @@ func resultLabel(ok bool) string {
 	return "error"
 }
 
-// SetChannelStorage 设置某渠道的存储用量量表值。
-// @param channel 渠道名
-// @param bytes 逻辑存储字节数
-func (m *Metrics) SetChannelStorage(channel string, bytes float64) {
-	m.channelStorage.WithLabelValues(channel).Set(bytes)
-}
-
-// ReplaceChannelStorage 以当前在册渠道的存储用量全量刷新量表,清除已不在册渠道的指标序列。
+// ReplaceChannelStorage 以当前在册渠道的存储用量原子替换量表快照,清除已不在册渠道的指标序列且对并发抓取无空窗。
 // @param totals 渠道名到逻辑存储字节数的映射
 func (m *Metrics) ReplaceChannelStorage(totals map[string]float64) {
-	m.channelStorage.Reset()
-	for channel, bytes := range totals {
-		m.channelStorage.WithLabelValues(channel).Set(bytes)
+	snap := maps.Clone(totals)
+	if snap == nil {
+		snap = map[string]float64{}
 	}
+	m.channelStorage.totals.Store(&snap)
 }
 
 // RecordRequest 记录一次 HTTP 请求的计数与时延。

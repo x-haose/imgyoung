@@ -84,11 +84,13 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 }
 
-// GetOrProcess 取或生成衍生图:命中缓存直接返回;未命中则在并发上限内处理并落缓存。
-// @Description: srcFn 惰性拉取源图字节(接处理专用 ctx),仅未命中时调用;并发繁忙超时返回 ErrBusy 供上层回退原图。
-// 同一缓存键的并发首请求由 singleflight 合并为一次处理,其余共享结果;合并内再查一次缓存,
-// 在上一轮处理刚落缓存之后才进入合并的请求不会重复处理。处理与调用方连接解耦:
-// 单个请求断开不会取消已合并的共享处理,结果仍落缓存供后续命中。
+// Settings 返回按需处理服务当前关联的一份运营配置快照,供上层将参数校验、ETag 与实际处理绑定到同一快照。
+// @return 运营配置快照
+func (s *Service) Settings() config.Settings {
+	return s.set()
+}
+
+// GetOrProcess 取或生成衍生图:取当前配置快照并委派给 GetOrProcessWith。
 // @param ctx 上下文(仅用于命中缓存的读取;处理本身用解耦的超时 ctx)
 // @param blobID 源物理图主键
 // @param p 处理参数(宽度档 + 目标格式)
@@ -98,7 +100,24 @@ func NewService(cfg ServiceConfig) *Service {
 // @return 错误(ErrBusy 表示应回退原图)
 func (s *Service) GetOrProcess(ctx context.Context, blobID int64, p imaging.ProcessParams,
 	srcFn SourceFunc) ([]byte, string, error) {
-	set := s.set()
+	return s.GetOrProcessWith(ctx, s.set(), blobID, p, srcFn)
+}
+
+// GetOrProcessWith 以调用方给定的同一配置快照取或生成衍生图,确保缓存键、编码产物与外层 ETag 严格同源。
+// @Description: srcFn 惰性拉取源图字节(接处理专用 ctx),仅未命中时调用;并发繁忙超时返回 ErrBusy 供上层回退原图。
+// 同一缓存键的并发首请求由 singleflight 合并为一次处理,其余共享结果;合并内再查一次缓存,
+// 在上一轮处理刚落缓存之后才进入合并的请求不会重复处理。处理与调用方连接解耦:
+// 单个请求断开不会取消已合并的共享处理,结果仍落缓存供后续命中。
+// @param ctx 上下文(仅用于命中缓存的读取;处理本身用解耦的超时 ctx)
+// @param set 本次请求生效的配置快照
+// @param blobID 源物理图主键
+// @param p 处理参数(宽度档 + 目标格式)
+// @param srcFn 源图字节拉取器,惰性调用,接处理专用 ctx
+// @return 衍生图字节
+// @return 目标 MIME
+// @return 错误(ErrBusy 表示应回退原图)
+func (s *Service) GetOrProcessWith(ctx context.Context, set config.Settings, blobID int64, p imaging.ProcessParams,
+	srcFn SourceFunc) ([]byte, string, error) {
 	quality, tuning := EncodeParams(set, p.Format)
 	key := Key(blobID, p.Width, p.Format, quality, tuning)
 

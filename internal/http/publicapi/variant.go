@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/x-haose/imgyoung/internal/core/variants"
+	"github.com/x-haose/imgyoung/internal/infra/config"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 	"github.com/x-haose/imgyoung/internal/infra/imaging"
 )
@@ -55,10 +57,11 @@ type variantRequest struct {
 // 每种目标格式只有一种写法。其他查询参数不参与处理,也不拒绝。源不可重编码(gif 动图等)一律走原图,不因显式 format 或协商被解码首帧
 // 转成静图、丢动画。
 // @param r 请求
+// @param set 本次请求生效的配置快照
 // @param mime 原图 MIME,用于"保持原格式"判定
 // @return 处理诉求
 // @return 参数非法时为 errVariantParams
-func (h *Handlers) parseVariantRequest(r *http.Request, mime string) (variantRequest, error) {
+func parseVariantRequest(r *http.Request, set config.Settings, mime string) (variantRequest, error) {
 	q := r.URL.Query()
 	if len(q["w"]) > 1 || len(q["format"]) > 1 {
 		return variantRequest{}, errVariantParams
@@ -66,14 +69,15 @@ func (h *Handlers) parseVariantRequest(r *http.Request, mime string) (variantReq
 	var width int
 	if widthStr := q.Get("w"); widthStr != "" {
 		n, err := strconv.Atoi(widthStr)
-		if err != nil || strconv.Itoa(n) != widthStr || !h.widthAllowed(n) {
+		if err != nil || strconv.Itoa(n) != widthStr || !slices.Contains(set.ProcessWidths, n) {
 			return variantRequest{}, errVariantParams
 		}
 		width = n
 	}
+	formatAllowed := func(f string) bool { return slices.Contains(set.ProcessFormats, f) }
 	format := q.Get("format")
 	negotiated := format == "" || format == "auto"
-	if !negotiated && !h.formatAllowed(format) {
+	if !negotiated && !formatAllowed(format) {
 		return variantRequest{}, errVariantParams
 	}
 
@@ -83,7 +87,7 @@ func (h *Handlers) parseVariantRequest(r *http.Request, mime string) (variantReq
 	}
 	// 目标格式:显式档位 > Accept 协商 > 原格式。协商路径(format 空/auto)响应随 Accept 变,需 Vary。
 	if negotiated {
-		format = negotiateFormat(r.Header.Get("Accept"), h.formatAllowed)
+		format = negotiateFormat(r.Header.Get("Accept"), formatAllowed)
 		if format == "" {
 			format = orig // 无更优格式,保持原格式(已确保可重编码)
 		}
@@ -126,39 +130,16 @@ func originalProcessableFormat(mime string) string {
 	}
 }
 
-// widthAllowed 判定宽度是否在档位白名单内。
-// @param w 目标宽度
-// @return 是否允许
-func (h *Handlers) widthAllowed(w int) bool {
-	for _, aw := range h.cfg.Settings().ProcessWidths {
-		if aw == w {
-			return true
-		}
-	}
-	return false
-}
-
-// formatAllowed 判定格式是否在白名单内。
-// @param f 目标格式
-// @return 是否允许
-func (h *Handlers) formatAllowed(f string) bool {
-	for _, af := range h.cfg.Settings().ProcessFormats {
-		if af == f {
-			return true
-		}
-	}
-	return false
-}
-
 // serveVariant 服务按需处理结果:ETag/304 协商、经处理服务取或生成、失败降级回退原图。
 // @param w 响应写入器
 // @param r 请求
+// @param set 本次请求生效的配置快照,保证 ETag 与编码产物同源
 // @param row 引用与物理图信息
 // @param req 处理诉求
 // @param cache 缓存策略
-func (h *Handlers) serveVariant(w http.ResponseWriter, r *http.Request, row sqlc.GetImageBlobRow,
-	req variantRequest, cache cacheMode) {
-	quality, tuning := variants.EncodeParams(h.cfg.Settings(), req.params.Format)
+func (h *Handlers) serveVariant(w http.ResponseWriter, r *http.Request, set config.Settings,
+	row sqlc.GetImageBlobRow, req variantRequest, cache cacheMode) {
+	quality, tuning := variants.EncodeParams(set, req.params.Format)
 	// 衍生图内容由(原图 + 宽度 + 格式 + 质量档 + 编码调参)唯一决定,据此构造强 ETag。
 	etag := fmt.Sprintf(`"%s-%d-%s-q%d-m%d"`, row.Sha256, req.params.Width, req.params.Format, quality, tuning)
 	if match := r.Header.Get("If-None-Match"); match == etag {
@@ -166,12 +147,12 @@ func (h *Handlers) serveVariant(w http.ResponseWriter, r *http.Request, row sqlc
 		return
 	}
 
-	srcFn := func(ctx context.Context) ([]byte, error) { return h.fetchBlobBytes(ctx, row) }
-	data, mime, err := h.cfg.Variants.GetOrProcess(r.Context(), row.BlobID, req.params, srcFn)
+	srcFn := func(ctx context.Context) ([]byte, error) { return h.fetchBlobBytes(ctx, set, row) }
+	data, mime, err := h.cfg.Variants.GetOrProcessWith(r.Context(), set, row.BlobID, req.params, srcFn)
 	if err != nil {
 		// 处理繁忙或失败:降级回退原图,保证可用性;degraded=true 确保不把全尺寸原图当衍生图缓存。
 		h.cfg.Logger.Warn("按需处理失败,降级回退原图", "id", row.ID, "err", err)
-		h.serveOriginal(w, r, row, originalOpts{degraded: true, cache: cache})
+		h.serveOriginal(w, r, set, row, originalOpts{degraded: true, cache: cache})
 		return
 	}
 
@@ -211,10 +192,12 @@ func writeNotModified(w http.ResponseWriter, etag string, cache cacheMode, varyA
 
 // fetchBlobBytes 按渠道优先级容灾读取原图全部字节,供处理引擎解码。
 // @param ctx 上下文
+// @param set 本次请求生效的配置快照
 // @param row 引用与物理图信息
 // @return 原图字节
 // @return 错误
-func (h *Handlers) fetchBlobBytes(ctx context.Context, row sqlc.GetImageBlobRow) ([]byte, error) {
+func (h *Handlers) fetchBlobBytes(ctx context.Context, set config.Settings,
+	row sqlc.GetImageBlobRow) ([]byte, error) {
 	candidates, err := h.cfg.Channels.CandidatesForBlob(ctx, row.BlobID)
 	if err != nil {
 		return nil, fmt.Errorf("查询渠道候选: %w", err)
@@ -225,7 +208,7 @@ func (h *Handlers) fetchBlobBytes(ctx context.Context, row sqlc.GetImageBlobRow)
 	}
 	defer func() { _ = rc.Close() }()
 	// 多读 1 字节以区分"恰好足额"与"超限被截断":截断的残缺字节喂解码器会误判为坏图。
-	maxBytes := h.cfg.Settings().MaxUploadBytes()
+	maxBytes := set.MaxUploadBytes()
 	data, err := io.ReadAll(io.LimitReader(rc, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取源图字节: %w", err)

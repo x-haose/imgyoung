@@ -116,8 +116,11 @@ type Runner struct {
 	client      *river.Client[*sql.Tx] // River 客户端
 	bw          *bandwidth             // 补齐写入的全局带宽限制
 	reconcileMu sync.Mutex             // 串行化 Reconcile,避免周期对账与异步唤醒并发双扫争抢写连接
-	mu          sync.Mutex             // 保护 runCtx
-	runCtx      context.Context        // Start 绑定的生命周期上下文;停机取消时后台异步对账随之收敛
+	mu          sync.Mutex             // 保护 runCtx、runCancel 与 stopped,并与 bgWG.Add 同步
+	runCtx      context.Context        // Start 派生的生命周期上下文;Stop 或父上下文取消时收敛
+	runCancel   context.CancelFunc     // 取消 runCtx 的句柄,由 Stop 调用
+	stopped     bool                   // Stop 已开始,拒绝再派生后台任务
+	bgWG        sync.WaitGroup         // 追踪 Recover 周期循环与 KickReconcile 后台对账,Stop 等待归零
 }
 
 // NewRunner 创建 Runner:执行 River 自身迁移并注册 worker。
@@ -159,36 +162,50 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	return &Runner{cfg: cfg, client: client, bw: bw}, nil
 }
 
-// Start 启动 worker 并记录生命周期上下文;之后须调用 Recover 完成恢复扫描并开启周期循环。
-// @Description: ctx 应为独立于请求信号的生命周期上下文,由停机流程统一取消收敛。
+// Start 启动 worker 并建立内部生命周期上下文;之后须调用 Recover 完成恢复扫描并开启周期循环。
+// @Description: ctx 应为独立于请求信号的生命周期上下文,Stop 或 ctx 取消都会终止后台循环。
 // @param ctx 生命周期上下文
 // @return River 客户端启动失败时的错误
 func (r *Runner) Start(ctx context.Context) error {
 	if err := r.client.Start(ctx); err != nil {
 		return fmt.Errorf("启动 River 客户端: %w", err)
 	}
+	runCtx, cancel := context.WithCancel(ctx)
 	r.mu.Lock()
-	r.runCtx = ctx
+	r.runCtx = runCtx
+	r.runCancel = cancel
+	r.stopped = false
 	r.mu.Unlock()
 	return nil
 }
 
-// KickReconcile 在后台异步触发一次对账扫描,消化新建渠道播种的待补副本行。
-// @Description: Runner 尚未启动或生命周期上下文已取消时为空操作;后台对账绑定生命周期上下文,
-// 停机取消时立即收敛退出,不在关库后继续写库;唤醒失败仅记告警,未入队副本由定期对账兜底。
-// @param channelName 触发唤醒的渠道名,仅用于告警日志
-func (r *Runner) KickReconcile(channelName string) {
+// spawnBackground 在运行期内登记并派生后台任务,保证与 Stop 互斥且纳入退出等待。
+// @param fn 后台回调,接收内部生命周期上下文
+func (r *Runner) spawnBackground(fn func(context.Context)) {
 	r.mu.Lock()
-	ctx := r.runCtx
-	r.mu.Unlock()
-	if ctx == nil || ctx.Err() != nil {
+	if r.stopped || r.runCtx == nil || r.runCtx.Err() != nil {
+		r.mu.Unlock()
 		return
 	}
+	ctx := r.runCtx
+	r.bgWG.Add(1)
+	r.mu.Unlock()
 	go func() {
+		defer r.bgWG.Done()
+		fn(ctx)
+	}()
+}
+
+// KickReconcile 在后台异步触发一次对账扫描,消化新建渠道播种的待补副本行。
+// @Description: Runner 尚未启动、已进入 Stop 或生命周期上下文已取消时为空操作;后台任务受 Stop 等待收敛,
+// 不在关库与关驱动后继续访问资源;唤醒失败仅记告警,未入队副本由定期对账兜底。
+// @param channelName 触发唤醒的渠道名,仅用于告警日志
+func (r *Runner) KickReconcile(channelName string) {
+	r.spawnBackground(func(ctx context.Context) {
 		if err := r.Reconcile(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			r.cfg.Logger.Warn("新渠道补齐唤醒未完成,由定期对账兜底", "channel", channelName, "err", err)
 		}
-	}()
+	})
 }
 
 // Recover 执行一次恢复扫描,成功后开启定期对账与 GC 循环。
@@ -199,7 +216,7 @@ func (r *Runner) Recover(ctx context.Context) error {
 	if err := r.Reconcile(ctx); err != nil {
 		return err
 	}
-	go r.runPeriodic(ctx)
+	r.spawnBackground(r.runPeriodic)
 	return nil
 }
 
@@ -226,13 +243,41 @@ func (r *Runner) runPeriodic(ctx context.Context) {
 	}
 }
 
-// Stop 优雅停止 worker(等待进行中的任务完成)。
-// @return 停止失败时的错误
+// Stop 优雅停止 worker 与全部后台对账循环(等待进行中的任务退出)。
+// @param ctx 停机超时控制
+// @return 停止或等待超时失败时的错误
 func (r *Runner) Stop(ctx context.Context) error {
-	if err := r.client.Stop(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		return fmt.Errorf("停止 River 客户端: %w", err)
+	r.mu.Lock()
+	r.stopped = true
+	cancel := r.runCancel
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	return nil
+	var stopErr error
+	if err := r.client.Stop(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		stopErr = fmt.Errorf("停止 River 客户端: %w", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		r.bgWG.Wait()
+		close(done)
+	}()
+	waitCtx := ctx
+	if waitCtx.Err() != nil {
+		var waitCancel context.CancelFunc
+		waitCtx, waitCancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer waitCancel()
+	}
+	select {
+	case <-done:
+		return stopErr
+	case <-waitCtx.Done():
+		if stopErr != nil {
+			return stopErr
+		}
+		return fmt.Errorf("等待补齐后台循环退出: %w", waitCtx.Err())
+	}
 }
 
 // EnqueueReplication 为若干目标渠道入队补齐任务(按参数去重,幂等)。
