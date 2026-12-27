@@ -34,6 +34,9 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
   -F "file=@photo.jpg" \
   -F "ttl=604800" \
   -F "exif_policy=strip" \
+  -F "private=false" \
+  -F "tags=travel" \
+  -F "tags=2026" \
   https://img.example.com/api/upload
 ```
 
@@ -44,9 +47,10 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
 | `exif_policy` | No | `strip`, `passthrough` or `spoof`. When omitted, the global default applies (`passthrough` by default); see [EXIF handling](#exif-handling) below |
 | `private` | No | `true` or `false` (`1` and `0` are also accepted); `true` stores the image as a [private image](#private-images). Defaults to `false` |
 | `signed_ttl` | No | Private images only: validity in seconds (1 to 31536000, that is 365 days) of the signed link in the response; defaults to 86400 (24 hours) |
+| `tags` | No | Image tags; repeat the `tags` form field to pass several. Each tag is trimmed of leading and trailing whitespace, must be 1 to 32 characters with no control characters, is case-sensitive, and an image may carry at most 20 tags, recorded under the image's owner |
 
-- `ttl`, `exif_policy`, `private` and `signed_ttl` are read only from multipart form fields; putting them in the URL query string has no effect.
-- Each of the two fields is at most 1 KiB; a longer one returns 400.
+- `ttl`, `exif_policy`, `private`, `signed_ttl` and `tags` are read only from multipart form fields; putting them in the URL query string has no effect.
+- Each of these field values is at most 1 KiB; a longer one returns 400.
 - Any other form fields are ignored.
 - The `Idempotency-Key` request header is optional; see [Idempotency keys](#idempotency-keys).
 
@@ -55,7 +59,8 @@ A successful upload returns 200:
 ```json
 {
   "id": "R0RjUyP1UW",
-  "url": "https://img.example.com/i/R0RjUyP1UW"
+  "url": "https://img.example.com/i/R0RjUyP1UW",
+  "private": false
 }
 ```
 
@@ -137,6 +142,7 @@ The body is a JSON object of at most 8 KiB containing only the fields below; any
 | `ttl` | No | Same as the form upload; the number `3600` and the strings `"3600"` and `"never"` are all accepted |
 | `private` | No | A boolean, same as the form upload |
 | `signed_ttl` | No | Same as the form upload; a number or a string is accepted |
+| `tags` | No | Array of strings; each tag is 1 to 32 characters after trimming whitespace with no control characters, at most 20 tags per image, recorded under the image's owner |
 
 The response and the use of `Idempotency-Key` are the same as for the form upload. The format of the fetched bytes is determined from their content; the `Content-Type` declared by the remote server plays no part.
 
@@ -173,9 +179,9 @@ On the **Images** page, click **Upload**. The dialog has two tabs:
 - **Local files**: click to pick files or drag images onto the dashed area; you can select several. While the dialog is open, Ctrl / ⌘ + V pastes images straight from the clipboard. At most two files upload at the same time; the rest wait in a queue.
 - **Fetch from URL**: enter an image address and click **Fetch**; this works the same as [fetching from a URL](#fetching-from-a-url).
 
-The **Expiry** (Default / Never / Custom hours) and **EXIF** (Default / Strip / Keep / Spoof) options below apply to files added afterwards. **Default** means the field is not sent.
+The **Expiry** (Default / Never / Custom hours), **EXIF** (Default / Strip / Keep / Spoof), **Private** switch and **Tags** controls below apply to files added afterwards and to URL fetches. **Default** on Expiry or EXIF means that field is not sent.
 
-Closing the dialog does not interrupt uploads in progress. Each finished upload shows its link in the list, ready to copy.
+Closing the dialog does not interrupt uploads in progress. Each finished upload shows its link in the list ready to copy, and once multiple uploads finish you can copy all of their links in one click.
 
 Console uploads belong to the signed-in account and need no token; the image details show the source as "Console upload / token removed". They share the upload rate limit and the upload concurrency limit with token uploads.
 
@@ -214,8 +220,11 @@ All of these are changed under **Settings → Runtime settings** and take effect
 | 400 | `upload_invalid_image` | Image content cannot be decoded, including animated WebP |
 | 400 | `upload_ttl_invalid` | Invalid `ttl` |
 | 400 | `upload_exif_policy` | Invalid `exif_policy` |
-| 400 | `upload_field_too_long` | `ttl` or `exif_policy` longer than 1 KiB |
-| 400 | `url_body_invalid` / `url_required` / `url_scheme` / `url_blocked` | URL fetch: invalid body, empty `url`, a scheme other than http/https, or a destination that is not a public address |
+| 400 | `upload_private_invalid` | Invalid `private` or `signed_ttl` |
+| 400 | `upload_field_too_long` | `ttl`, `exif_policy`, `private`, `signed_ttl` or an individual `tags` field longer than 1 KiB |
+| 400 | `tag_invalid` | Tag name is empty, longer than 32 characters or contains control characters |
+| 400 | `tag_too_many` | More than 20 tags on a single image |
+| 400 | `url_body_invalid` / `url_required` / `url_scheme` / `url_blocked` | URL fetch: body is not valid JSON, contains unknown fields (only `url`, `file_name`, `exif_policy`, `ttl`, `private`, `signed_ttl` and `tags` are allowed) or exceeds 8 KiB; empty `url`; a scheme other than http/https; or a destination that is not a public address |
 | 401 | `upload_token_invalid` | Token missing, invalid, revoked or expired, or its owner is disabled. Only ever a credential problem |
 | 403 | `upload_token_scope` | Token lacks the upload scope |
 | 403 | `upload_quota_exceeded` | Storage quota full |

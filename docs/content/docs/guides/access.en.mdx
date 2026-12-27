@@ -76,22 +76,23 @@ When processing fails (no slot within the timeout, a decoding error and so on), 
 
 ## Caching and conditional requests [#caching]
 
-The original behind an `/i/` short link never changes (merging duplicates is the one exception, see below) and can be cached for a long time. An `/o/` alias can be overwritten to point at a new image, so caches must check with this server before each use.
+For public images, the original behind an `/i/` short link never changes (merging duplicates is the one exception, see below) and can be cached for a long time, whereas an `/o/` alias can be overwritten to point at a new image, so caches must check with this server before each use. Private images require a valid, unexpired signature on both `/i/` and `/o/`, are never cached, and never use 302 direct links.
 
-| Header | Short link `/i/` | Alias `/o/` |
-|---|---|---|
-| `Cache-Control` | `public, max-age=31536000, immutable` | `public, no-cache` |
-| `ETag` | `"<SHA-256>"` for the original, `"<SHA-256>-<width>-<format>"` for a variant, with a width of `0` when the image is not resized | Same |
-| `Vary` | `Accept` when the output format comes from `Accept` negotiation, see [WebP negotiation](#webp-negotiation) | Same |
-| `Last-Modified` | The upload time for the original; not set for variants | Same |
-| `Content-Type` | The type detected from the content at upload for the original; the target format's type for variants | Same |
-| `X-Content-Type-Options` | `nosniff` | `nosniff` |
+| Header | Public short link `/i/` | Public alias `/o/` | Private image (valid signature) |
+|---|---|---|---|
+| `Cache-Control` | `public, max-age=31536000, immutable` | `public, no-cache` | `private, no-store` |
+| `ETag` | `"<SHA-256>"` for the original; for a variant, covers `<SHA-256>`, target width (`0` when not resized), target format and active encoding quality settings | Same | Same |
+| `Vary` | `Accept` when the output format comes from `Accept` negotiation, see [WebP negotiation](#webp-negotiation) | Same | Same |
+| `Last-Modified` | The upload time for the original; not set for variants | Same | Same |
+| `Content-Type` | The type detected from the content at upload for the original; the target format's type for variants | Same | Same |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` | `nosniff` |
 
-- A request whose `If-None-Match` exactly equals the current `ETag` gets 304. The 304 also carries `Cache-Control`, `ETag` and, where applicable, `Vary`.
+- A request whose `If-None-Match` exactly equals the current `ETag` gets 304. The 304 also carries `Cache-Control`, `ETag` and, where applicable, `Vary`. Because a variant's strong `ETag` incorporates the active encoding quality settings (`process_quality_webp`, `process_webp_method`, `process_quality_jpeg`), changing quality settings causes conditional requests to receive a newly encoded variant right away.
 - Only `If-None-Match` is evaluated; `If-Modified-Since` is ignored.
-- `public, no-cache` lets browsers and CDNs store the response, but they must check with this server, sending the `ETag`, before each use. When nothing has changed they get just a 304; after an overwrite, the next check returns the new image.
+- `public, no-cache` lets browsers and CDNs store the response, but they must check with this server, sending the `ETag`, before each use. When nothing has changed they get just a 304; after an overwrite or a quality change, the next check returns the new image.
+- A private image requested with a missing, invalid or expired signature always returns 404; with a valid signature it carries `Cache-Control: private, no-store`, so neither browsers nor CDNs store it.
 
-Two kinds of response carry `Cache-Control: no-store` and are never cached: the fallback after an on-demand processing failure, and 302 redirects.
+Two other kinds of response carry `Cache-Control: no-store` with no `ETag`: the fallback after an on-demand processing failure, and 302 redirects in `redirect` mode (private images never redirect).
 
 The original behind a short link changes in only one case: when an administrator merges a near-duplicate pair, the links of the merged image serve the kept image. Browsers and CDNs keep the old content until their cache expires; see [Lifecycle and deduplication](./lifecycle.mdx#deduplication). A merge does not trigger a CDN cache purge, so if the change must take effect immediately, purge the CDN cache by hand; see [CDN](../operations/cdn.mdx#cloudflare-cache-purging).
 
@@ -225,7 +226,7 @@ So administrators browsing images do not skew access statistics or cold-image de
 | 304 | No body | `If-None-Match` equals the current `ETag` |
 | 400 | JSON error envelope, error code `variant_params_invalid` | `w` or `format` is not one of the allowed presets. The envelope is described in [Uploading](./upload.mdx#error-responses) |
 | 403 | Plain text `禁止访问` (forbidden) | Rejected by hotlink protection |
-| 404 | Plain text | The image does not exist, was deleted or has expired |
+| 404 | Plain text | The image does not exist, was deleted or has expired, or is private without a valid signature |
 | 500 | Plain text `服务内部错误` (internal error) | Looking up the image metadata failed (a database fault); retry later |
 | 503 | Plain text `渠道暂不可用` (channel temporarily unavailable) | No healthy channel holds a usable replica of the image, or every candidate channel failed to read it (in the latter case HEAD still returns 200, see below) |
 

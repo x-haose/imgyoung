@@ -25,9 +25,10 @@ type CDNPurgeArgs struct {
 // Kind 任务类型标识(River 要求)。
 func (CDNPurgeArgs) Kind() string { return "cdn_purge" }
 
-// InsertOpts 按参数去重:同一 URL 集不重复入队。
+// InsertOpts 按参数去重:同一 URL 集在途时不重复入队;完成态不参与去重,避免快照恢复或记录找回后再次清理同 URL 被跳过。
+// @return River 入队选项
 func (CDNPurgeArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true}}
+	return river.InsertOpts{UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: inFlightStates()}}
 }
 
 // EnqueuePurge 入队一组 URL 的 CDN 缓存清理任务(幂等,按参数去重)。

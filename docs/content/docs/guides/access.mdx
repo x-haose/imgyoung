@@ -76,22 +76,23 @@ https://img.example.com/i/R0RjUyP1UW?format=jpeg
 
 ## 缓存与条件请求 [#caching]
 
-`/i/` 短链背后的原图不变（合并重复图是唯一例外，见下文），可以长期缓存。`/o/` 别名可能被同键覆盖、指向新图，所以缓存方每次使用前都要向本服务确认。
+公开图片的 `/i/` 短链背后的原图不变（合并重复图是唯一例外，见下文），可以长期缓存；`/o/` 别名可能被同键覆盖、指向新图，所以缓存方每次使用前都要向本服务确认。私有图片无论走 `/i/` 还是 `/o/`，都必须附带未过期的有效签名，响应一律不缓存，也不走 302 直链。
 
-| 响应头 | 短链 `/i/` | 别名 `/o/` |
+| 响应头 | 公开短链 `/i/` | 公开别名 `/o/` | 私有图片（有效签名）|
 |---|---|---|
-| `Cache-Control` | `public, max-age=31536000, immutable` | `public, no-cache` |
-| `ETag` | 原图为 `"<SHA-256>"`，衍生图为 `"<SHA-256>-<宽度>-<格式>"`，不缩放时宽度为 `0` | 同左 |
-| `Vary` | 输出格式由 `Accept` 协商决定时为 `Accept`，见 [WebP 协商](#webp-协商) | 同左 |
-| `Last-Modified` | 原图为上传时刻，衍生图不带 | 同左 |
-| `Content-Type` | 原图为上传时按内容判定的类型，衍生图为目标格式的类型 | 同左 |
-| `X-Content-Type-Options` | `nosniff` | `nosniff` |
+| `Cache-Control` | `public, max-age=31536000, immutable` | `public, no-cache` | `private, no-store` |
+| `ETag` | 原图为 `"<SHA-256>"`；衍生图覆盖 `<SHA-256>`、目标宽度（不缩放时为 `0`）、目标格式与当前格式的编码质量参数 | 同左 | 同左 |
+| `Vary` | 输出格式由 `Accept` 协商决定时为 `Accept`，见 [WebP 协商](#webp-协商) | 同左 | 同左 |
+| `Last-Modified` | 原图为上传时刻，衍生图不带 | 同左 | 同左 |
+| `Content-Type` | 原图为上传时按内容判定的类型，衍生图为目标格式的类型 | 同左 | 同左 |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` | `nosniff` |
 
-- 请求带 `If-None-Match` 且与当前 `ETag` 完全一致时，返回 304。304 同样带 `Cache-Control`、`ETag`，需要时带 `Vary`。
+- 请求带 `If-None-Match` 且与当前 `ETag` 完全一致时，返回 304。304 同样带 `Cache-Control`、`ETag`，需要时带 `Vary`。衍生图的强 `ETag` 包含编码质量参数（`process_quality_webp`、`process_webp_method`、`process_quality_jpeg`），修改画质设置后，条件请求会立即拿到重新生成的新衍生图。
 - 只按 `If-None-Match` 判断，不处理 `If-Modified-Since`。
-- `public, no-cache` 允许浏览器与 CDN 存下响应，但每次使用前都要带 `ETag` 向本服务确认。内容没变时只回 304；同键覆盖后，下一次确认就拿到新图。
+- `public, no-cache` 允许浏览器与 CDN 存下响应，但每次使用前都要带 `ETag` 向本服务确认。内容没变时只回 304；同键覆盖或调整编码质量后，下一次确认就拿到新图。
+- 私有图片缺少签名、签名无效或已过期时统一返回 404；签名有效时响应 `Cache-Control: private, no-store`，浏览器与 CDN 都不得缓存。
 
-两种响应带 `Cache-Control: no-store`，不缓存：按需处理失败后的降级输出，以及 302 跳转。
+另有两类响应带 `Cache-Control: no-store`、不带 `ETag`：按需处理失败后的降级输出，以及 `redirect` 模式下的 302 跳转（私有图片不走 302 跳转）。
 
 短链指向的原图只在一种情况下会变：管理员合并疑似重复图后，被合并一方的链接输出保留方的图片。浏览器与 CDN 已缓存的旧内容，要等缓存过期才更新，见[生命周期与查重](./lifecycle.mdx#deduplication)。合并不会触发 CDN 缓存清除，需要立即生效时，手动清除 CDN 缓存，见 [CDN](../operations/cdn.mdx#cloudflare-缓存清除)。
 
@@ -225,7 +226,7 @@ ImgYoung 按优先级，在持有就绪副本的健康渠道中找第一个同�
 | 304 | 无正文 | `If-None-Match` 与当前 `ETag` 一致 |
 | 400 | JSON 错误信封，错误码 `variant_params_invalid` | `w` 或 `format` 不在允许的档位里。信封格式见[上传](./upload.mdx#错误响应) |
 | 403 | 纯文本 `禁止访问` | 被防盗链拒绝 |
-| 404 | 纯文本 | 图片不存在、已删除或已到期 |
+| 404 | 纯文本 | 图片不存在、已删除、已到期，或私有图片缺少有效签名 |
 | 500 | 纯文本 `服务内部错误` | 查询图片元数据失败（数据库故障），可以稍后重试 |
 | 503 | 纯文本 `渠道暂不可用` | 健康渠道里都没有这张图的可用副本，或全部候选渠道读取失败（后一种情况下 HEAD 仍返回 200，见下文）|
 

@@ -41,8 +41,9 @@ var (
 
 // 图片管理。
 var (
-	ImageNotFound          = define("image_not_found", "图片不存在")
-	ImagePatchInvalid      = define("image_patch_invalid", "请求体非法:ttl_hours 须为 0 或不超过 {max} 的正整数,private 须为布尔值,至少含一项修改")
+	ImageNotFound     = define("image_not_found", "图片不存在")
+	ImagePatchInvalid = define("image_patch_invalid",
+		"请求体非法:ttl_hours 须为 0 或不超过 {max} 的正整数,private 与 cleanup_exempt 须为布尔值,tags 须为字符串数组,且至少含一项修改")
 	TagInvalid             = define("tag_invalid", "标签名需为 1 到 {max} 个字符,不含控制字符")
 	TagTooMany             = define("tag_too_many", "一张图最多 {max} 个标签")
 	BatchTagsInvalid       = define("batch_tags_invalid", "请求体非法:ids 需为 1 到 {max} 个图片 ID,add 与 remove 至少有一项非空")
@@ -167,15 +168,16 @@ var (
 	UploadUnavailable     = define("upload_unavailable", "存储渠道暂不可用,请稍后重试")
 	UploadTTLInvalid      = define("upload_ttl_invalid", "ttl 取值非法(需要 0 到 {max} 的整数秒,或 never 表示永久)")
 	UploadTooLarge        = define("upload_too_large", "文件超过大小上限({max} MB)")
-	UploadFieldTooLong    = define("upload_field_too_long", "exif_policy 或 ttl 字段过长(上限 {max} 字节)")
+	UploadFieldTooLong    = define("upload_field_too_long", "上传表单字段过长(上限 {max} 字节)")
 	UploadNoFile          = define("upload_no_file", "缺少 file 字段,或请求体不是合法的 multipart/form-data 表单")
-	URLBodyInvalid        = define("url_body_invalid", "请求体需为 JSON 对象,且只含 url/file_name/exif_policy/ttl 字段")
-	URLRequired           = define("url_required", "url 不能为空")
-	URLScheme             = define("url_scheme", "url 仅支持 http/https 地址")
-	URLBlocked            = define("url_blocked", "目标地址不是公网地址,不允许抓取")
-	URLTooManyRedirects   = define("url_too_many_redirects", "远端重定向次数过多")
-	URLTooLarge           = define("url_too_large", "远端文件超过大小上限({max} MB)")
-	URLBadStatus          = define("url_bad_status", "远端返回错误状态,无法取回图片")
-	URLFetchFailed        = define("url_fetch_failed", "无法从该地址取回图片")
-	VariantParamsInvalid  = define("variant_params_invalid", "处理参数非法:w 或 format 不在允许的档位内")
+	URLBodyInvalid        = define("url_body_invalid",
+		"请求体需为 JSON 对象,且只含 url/file_name/exif_policy/ttl/private/signed_ttl/tags 字段")
+	URLRequired          = define("url_required", "url 不能为空")
+	URLScheme            = define("url_scheme", "url 仅支持 http/https 地址")
+	URLBlocked           = define("url_blocked", "目标地址不是公网地址,不允许抓取")
+	URLTooManyRedirects  = define("url_too_many_redirects", "远端重定向次数过多")
+	URLTooLarge          = define("url_too_large", "远端文件超过大小上限({max} MB)")
+	URLBadStatus         = define("url_bad_status", "远端返回错误状态,无法取回图片")
+	URLFetchFailed       = define("url_fetch_failed", "无法从该地址取回图片")
+	VariantParamsInvalid = define("variant_params_invalid", "处理参数非法:w 或 format 不在允许的档位内")
 )

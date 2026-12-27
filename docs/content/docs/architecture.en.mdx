@@ -11,14 +11,18 @@ ImgYoung is designed to run as a single instance: one process, one data director
   connection and reads use a pool. The driver is the pure-Go `modernc.org/sqlite`.
 - **Task queue**: asynchronous work runs on River. River's job tables live in the same SQLite file as ImgYoung's own
   tables, so no separate queue service is needed.
-- **In-process state**: the upload concurrency limit, per-user upload rate limits, login rate limiting, and access
-  activity aggregation live in process memory, and the variant cache lives on local disk. There is no Redis.
+- **In-process state**: the upload concurrency limit, per-user upload rate limits, login rate limiting, access
+  activity aggregation, hot snapshots of runtime settings and the Referer allowlist, channel write leases, and cloud
+  drive OAuth sessions live in process memory, and the variant cache lives on local disk. There is no Redis.
 - **One static binary**: everything is built with `CGO_ENABLED=0`, and the admin console's frontend assets and the
   OpenAPI document are compiled into the binary.
 
-As a result, several processes cannot share one data directory, and ImgYoung does not scale horizontally. Only SQLite
-is implemented; running several instances would require switching to PostgreSQL (which River also supports) and moving
-the in-process state above out of the process.
+As a result, several processes cannot share one data directory, and ImgYoung does not scale horizontally. The database
+layer maintains only a single SQLite implementation (hourly automatic snapshots across channels plus recovering image
+records from channel objects already cover single-host disaster recovery). Horizontal scaling across multiple instances
+would require not only moving to an external database (such as PostgreSQL, which River also supports), but also
+externalizing in-process coordination state including rate limits, activity aggregation, hot snapshots of settings and
+the hotlink allowlist, channel write leases, and OAuth sessions.
 
 ## Layers and dependency direction [#layers]
 
@@ -31,8 +35,8 @@ http ──→ core ──→ infra
 | Layer | Directory | Responsibility |
 |---|---|---|
 | store | `store/` | The public storage engine: the `driver` interface, the `rclone` implementation, and the `failover` primitives. See [Using it as a Go library](./library/index.mdx) |
-| infra | `internal/infra/` | Infrastructure and outbound adapters: `config` (bootstrap and runtime settings), `db` (schema, queries, migrations, sqlc-generated code), `secret` (master key and encryption), `errcode` (error codes and their Chinese message catalog), `id` (short IDs), `imaging` (image processing), `cdn`, `urlfetch` (fetching for URL imports), `observability` (metrics), `version` |
-| core | `internal/core/` | Business core: `channel` (channels and health checks), `replication` (replication, reconciliation, draining, CDN purge), `upload`, `variants` (on-demand processing), `dedup`, `lifecycle`, `reliability` (backup and restore), `auth`, `audit`, `referer`, `usage`, `alert` |
+| infra | `internal/infra/` | Infrastructure and outbound adapters: `config` (bootstrap and runtime settings), `db` (schema, queries, migrations, sqlc-generated code), `secret` (master key and encryption), `signedurl` (issuing and verifying signed links for private images), `errcode` (error codes and their Chinese message catalog), `id` (short IDs and object keys), `imaging` (image processing, format sniffing, metadata stripping and EXIF spoofing), `imgrefs` (extracting image references from web pages, sitemaps, and Markdown), `cdn`, `urlfetch` (fetching for URL and bulk imports), `observability` (metrics), `version` |
+| core | `internal/core/` | Business core: `channel` (channels and health checks), `replication` (replication, reconciliation, draining, CDN purge), `upload`, `importer` (bulk import), `variants` (on-demand processing), `dedup`, `lifecycle`, `tags` (image tags), `reliability` (backup and restore), `recovery` (recovering image records from channel objects), `auth`, `audit`, `referer`, `usage`, `alert` |
 | http | `internal/http/` | Inbound HTTP: `publicapi` (uploads and image access), `s3api` (the S3-compatible API), `adminapi` (admin console), `middleware`, `httpx`, `router` |
 | Composition root | `cmd/imgyoung/` | `build.go` constructs the object graph by hand in the order infrastructure → services → HTTP, `serve.go` orchestrates startup and shutdown with oklog/run, and `loops.go` holds the periodic loops |
 
@@ -75,8 +79,8 @@ images (references) ──→ blobs (physical images) ──→ blob_channels (r
   `<short ID>_<first 8 hex digits of SHA-256>`), MIME type, size, dimensions, the reference count `ref_count`, and the
   deletion markers.
 - **`images`** are the references created by uploads; the public 10-character short ID is the primary key. Owner,
-  source token, S3 object key alias, expiry time, access activity, the cold-image label, and cleanup exemption all
-  live on the reference, not on the blob.
+  source token, S3 object key alias, expiry time, access activity, the cold-image label, cleanup exemption, the private
+  flag `private`, and the signing generation `sign_epoch` all live on the reference, not on the blob.
 - **`blob_channels`** holds one row per blob per channel and doubles as the replication state:
   `pending → uploading → done / failed`, plus the attempt count and the classification and original error of the latest failure.
 
@@ -103,6 +107,8 @@ physical deletion time based on the runtime setting `delete_grace_minutes`. When
 | `settings` | Runtime settings in a single-row wide table; each column's DEFAULT is the factory value. See [Configuration](./configuration.mdx) |
 | `users`, `tokens`, `sessions` | Users and quotas; upload tokens (hashes only); admin sessions (only a hash of the session id plus its bound CSRF token) |
 | `idempotency_keys` | Upload idempotency keys, scoped per user |
+| `tags`, `image_tags` | Per-user image tags (unique by name within a user) and their associations with images |
+| `import_jobs`, `import_items`, `import_item_sources` | Bulk import jobs, image URL items within each job, and each URL's references in source pages or documents |
 | `dedup_candidates` | Near-duplicate candidate pairs waiting for an admin's decision |
 | `referer_whitelist`, `audit_log`, `alerts` | The hotlink protection allowlist; the audit log of admin actions; alert records (kind, target, Chinese description, and description parameters) |
 | `master_key_fingerprint` | A single row holding a fingerprint derived from the master key; the key cannot be recovered from it. A fresh instance records it on first start, and every start checks the master key against it; a missing or mismatched key refuses to start. See [Master key](./configuration.mdx#master-key) |
@@ -178,11 +184,11 @@ until `min_success` copies succeed, with a 10-minute timeout per write, moving o
 </Step>
 <Step>
 
-**Recording**: one transaction writes the blob, the reference, a replica row for every active (not draining) channel,
-and the idempotency key; replicas that were written are `done` and the rest `pending`. Only then are the write leases
-released. A channel marked as draining during the write still gets its replica row, so the drain deletes the object,
-but it does not count as a valid replica. If fewer than `min_success` synchronous replicas are on active channels at
-that moment, the upload fails with 503.
+**Recording**: one transaction writes the blob, the reference, attached tags, a replica row for every active (not
+draining) channel, and the idempotency key; replicas that were written are `done` and the rest `pending`. Only then are
+the write leases released. A channel marked as draining during the write still gets its replica row, so the drain
+deletes the object, but it does not count as a valid replica. If fewer than `min_success` synchronous replicas are on
+active channels at that moment, the upload fails with 503.
 
 </Step>
 <Step>
@@ -198,8 +204,9 @@ Request size limits:
 - The per-image limit `max_upload_mb` applies to the image itself. A file exactly at the limit is accepted; anything
   larger returns 413.
 - A multipart request body as a whole is capped at "per-image limit + 64 KiB".
-- Only three multipart parts are read: `file`, `exif_policy`, and `ttl`. `exif_policy` and `ttl` are taken only from
-  form fields, never from URL query parameters, and each is limited to 1 KiB; anything longer returns 400.
+- Multipart requests read only `file` and the optional `exif_policy`, `ttl`, `private`, `signed_ttl`, and `tags` fields
+  (`tags` may be repeated across multiple fields of the same name). These optional short fields are taken only from form
+  fields, never from URL query parameters, and each is limited to 1 KiB; anything longer returns 400.
 
 The whole upload happens in memory. Peak memory is roughly "concurrency × max(per-image size limit, decoded memory at
 the pixel budget)", so lowering these settings adapts ImgYoung to small machines.
@@ -229,8 +236,9 @@ as an access.
    returns 400. This check does not depend on the original's format: an original that is never processed, such as a
    GIF, also gets 400 for out-of-preset parameters, and the original for valid ones.
 4. **Access counting**: only GET requests on the public endpoints add to the in-memory activity, which is flushed to
-   the database in batches every `activity_flush_seconds`. HEAD requests, requests with invalid parameters, and admin
-   console previews are not counted.
+   the database in batches every `activity_flush_seconds`; when `ttl_renew_on_access` is enabled, time-limited images
+   that have not yet expired at flush time also have their expiry pushed forward. HEAD requests, requests with invalid
+   parameters, and admin console previews are not counted.
 5. **On-demand processing**: the image is resized or converted when the request has a `w`, an explicit `format` that
    differs from the original's, or no format while the browser accepts WebP, WebP is among the allowed formats, and the
    original is not WebP already. GIFs are always served as originals. A variant cache hit is returned directly; on a
@@ -251,28 +259,38 @@ Caching depends on the endpoint:
 | `/i/{id}` | `public, max-age=31536000, immutable` | The original behind a short ID never changes (merging duplicates is the one exception); the URL is the version |
 | `/o/{user_id}/{key}` | `public, no-cache` | Re-uploading the same key repoints the alias at a new image; caches may store the response but must revalidate with the ETag before each use, getting 304 when unchanged |
 
-On both endpoints, originals and variants carry a strong ETag: the content hash for originals, the hash plus
-processing parameters for variants. A request whose `If-None-Match` matches it gets a 304, which carries the `ETag`,
-`Cache-Control`, and `Vary` the 200 response would have, so caches keep using their stored copy. Responses whose format
-was negotiated via `Accept` carry `Vary: Accept`. An original served because processing was busy or failed is
-`no-store` and never answered with a 304. If a database lookup fails, the response is a plain-text 500 that can be retried.
+On both endpoints, originals and variants carry a strong ETag: the content hash for originals, and a value covering the
+content hash, target width, target format, and active encoding quality settings for variants (changing quality settings
+lets conditional requests negotiate a fresh variant right away). A request whose `If-None-Match` matches it gets a 304,
+which carries the `ETag`, `Cache-Control`, and `Vary` the 200 response would have, so caches keep using their stored
+copy. Responses whose format was negotiated via `Accept` carry `Vary: Accept`. An original served because processing was
+busy or failed is `no-store` and never answered with a 304. If a database lookup fails, the response is a plain-text
+500 that can be retried.
 
 ## The outbox pattern: `blob_channels` is the source of truth [#outbox]
 
 Asynchronous replication runs on River, but River jobs are only idempotent triggers. Replica state lives in the
 `blob_channels` table, so even if River's job tables are lost or corrupted, the queue can be rebuilt completely from it.
 
+- **Dual-queue isolation and bandwidth throttling**: River runs two separate queues. The `default` queue (up to 4
+  concurrent workers) handles real-time replication triggered by uploads, object deletion (`delete_object`), channel
+  draining (`drain_channel`), and CDN cache purges (`cdn_purge`). A separate `backfill` queue (up to 3 concurrent
+  workers) handles backfilling existing images to a new channel, replication re-queued by startup and periodic
+  reconciliation, missing replicas re-queued by daily reconciliation GC, and manual retries of failed replicas from the
+  admin console, and the `replicate_limit_mbps` bandwidth cap applies only to the `backfill` queue. Large backfills
+  never saturate the `default` queue or delay real-time upload replication and deletions.
 - **Replication jobs** mean "make sure blob X has a replica on channel Y". The worker reads `blob_channels` first: if
   the replica is already `done` it returns; before copying it sets `uploading`; on failure it goes back to `pending`
   and River retries; if the last attempt still fails it becomes `failed`; on success it becomes `done`.
-- **Queue deduplication**: jobs are deduplicated by (blob, channel), counting only unfinished jobs, so the same replica
-  never appears in the queue twice.
+- **Queue deduplication**: `replicate_blob`, `delete_object`, `drain_channel`, and `cdn_purge` are all deduplicated by
+  job arguments across in-flight (unfinished) jobs only, so the same target never queues twice while finished targets
+  can be queued again immediately when needed.
 - **Reconciliation** runs at startup and every 10 minutes after that. It queues drain jobs for draining channels, adds
   missing replica rows for every channel, sets `failed` replicas on healthy channels back to `pending`, and then pages
-  through every `pending` / `uploading` replica with a primary-key cursor and queues it again. Replicas turning `done`
-  during the scan cannot make later pages skip rows.
-- **New channels**: when a channel is created, a `pending` replica row is written for every existing blob, and the same
-  replication and reconciliation machinery copies them, with no separate backfill logic.
+  through every `pending` / `uploading` replica with a primary-key cursor and queues it into `backfill`. Replicas
+  turning `done` during the scan cannot make later pages skip rows.
+- **New channels**: when a channel is created, a `pending` replica row is written for every existing blob and queued
+  into `backfill`, and the same replication and reconciliation machinery copies them, with no separate backfill logic.
 - **Killed processes**: a job that was running when the process was killed stays in the running state. River
   reschedules it once it has been stuck there longer than both 16 minutes and the job's own timeout. A drain job
   (`drain_channel`) has a 1-hour timeout and is rescheduled after about an hour; every other job after 16 minutes.
@@ -368,11 +386,12 @@ for the old interval to finish.
 |---|---|---|
 | Health check | `health_check_seconds` (default 60 seconds) | First retries loading channels that previously failed to load: in parallel, at most 30 seconds to build each driver, and an unreachable backend is recorded as a load failure when time runs out. Then runs light checks on all channels in parallel; an unhealthy channel whose light check passes is marked healthy again only after a deep check confirms it. See [Multi-store failover](./library/failover.mdx) |
 | Alert evaluation | Same as the health check | Unhealthy channels, failed replication, channel usage over the threshold, failed drains, failed backups; can be pushed to a webhook |
-| Lifecycle cleanup | `cleanup_sweep_seconds` (default 60 seconds) | Reclaim expired references → physically delete blobs past their grace period → label cold images → reclaim expired idempotency keys → reclaim audit entries past retention |
-| Activity flush | `activity_flush_seconds` (default 60 seconds) | Write public access times and counts to the database in batches; variants' last-access times are flushed on the same interval |
+| Lifecycle cleanup | `cleanup_sweep_seconds` (default 60 seconds) | Reclaim expired references → physically delete blobs past their grace period → label cold images → reclaim expired idempotency keys → reclaim unreferenced orphan tags → reclaim audit entries past retention |
+| Activity flush | `activity_flush_seconds` (default 60 seconds) | Write public access times and counts to the database in batches (extending unexpired references when renew-on-access is enabled); variants' last-access times are flushed on the same interval |
 | Deduplication | `dedup_scan_seconds` (default 300 seconds) | Merge exact duplicates (same SHA-256) automatically, then scan for pHash near-duplicates and queue them for manual decisions |
 | Usage report | `usage_report_seconds` (default 300 seconds) | Compute storage usage per channel and update metrics |
 | Metadata database backup | `backup_interval_hours` (default 1 hour) | Take one consistent snapshot with `VACUUM INTO` and write it to `_imgyoung/backup/` on every channel that is healthy and not draining, each channel keeping its own `backup_keep` copies. If any channel is not written, or every channel is written but pruning old snapshots fails on some, the round counts as failed (`backup_failed` alert), and the channels that were written keep the snapshot; a round interrupted by shutdown does not count as failed. At startup, a backup runs right away if any healthy channel lacks a snapshot within the backup interval. See [Backup and restore](./operations/backup.mdx) |
+| Bulk import scheduler | Event-driven (serial) | Waits while idle; advances `scanning` and `importing` jobs one at a time in creation order (up to 4 concurrent page fetches or image transfers per job), resuming from database state after a restart |
 | Auth maintenance | 1 minute / 1 hour (fixed) | Write back token last-used times in batches / reclaim expired sessions |
 | Replication reconciliation | 10 minutes (fixed) | See [the outbox pattern](#outbox) |
 | Reconciliation GC | 24 hours (fixed) | List every healthy channel (draining channels are not scanned) and compare with the replica records in both directions: reclaim orphans, and set missing replicas back to `pending` to be replicated again. Rules below |
@@ -492,18 +511,23 @@ Migrations only go forward; see [Data model](#data-model).
 
 ### Components expected to be replaced
 
-The image processing engine and the database are the two components expected to be replaced. The other dependencies
-keep no provision for replacement: Go's thin libraries follow the shape of the standard library, so replacing one would
-be mechanical work.
+The image processing engine and the database are the two components with explicit architectural boundaries. The other
+dependencies keep no provision for replacement: Go's thin libraries follow the shape of the standard library, so
+replacing one would be mechanical work.
 
-- **Image processing engine**: the single entry point for on-demand processing is `Processor.Process(src, params)` in
-  `internal/infra/imaging`. The processor is pure Go: the standard library decodes JPEG / PNG / GIF,
-  gen2brain/webp encodes WebP, output is limited to WebP, JPEG, and PNG, and GIFs are stored and served as-is without
-  processing. AVIF and HEIF are not supported: they see little use, and their encoders (libaom and the like) are heavy.
-  More formats or faster processing (an implementation based on libvips, for example) would mean replacing this processor.
-- **Database**: the schema is defined in declarative SQL, migrations are generated by Atlas, and query code is
-  generated by sqlc. Moving to PostgreSQL means regenerating the query code and migrations for that dialect and
-  switching River to its PostgreSQL driver.
+- **Image processing engine**: image handling converges in `internal/infra/imaging`, where `Processor.Process(src, params)`
+  is the single entry point for on-demand processing, alongside upload format sniffing, header dimension checks,
+  perceptual hashing, and metadata stripping and EXIF spoofing in the same layer. The current implementation is pure Go:
+  the standard library decodes JPEG / PNG / GIF, gen2brain/webp encodes WebP, output is limited to WebP, JPEG, and PNG,
+  and GIFs are stored and served as-is without processing. AVIF and HEIF are not supported: they see little use, and
+  their encoders (libaom and the like) are heavy. More formats or faster processing (an implementation based on
+  libvips, for example) would stay confined to this package.
+- **Database**: the database layer maintains only a single SQLite implementation; hourly automatic snapshots across
+  channels and recovering image records from channel objects already cover single-host disaster recovery. The schema is
+  defined in declarative SQL, migrations are generated by Atlas, and query code is generated by sqlc. Scaling
+  horizontally with an external database (such as PostgreSQL) would require regenerating the query code and migrations
+  for that dialect, switching River to the matching driver, and externalizing the in-process coordination state listed
+  under single-instance design.
 
 Each has a single implementation, and neither has an interface type defined in advance.
 

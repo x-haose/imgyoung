@@ -120,7 +120,7 @@ shows Chinese error messages.
 - When a runtime setting fails validation, the code tells which kind of failure it is: `setting_unknown`,
   `setting_type`, `setting_positive`, `setting_non_negative`, `setting_too_large`, `setting_range`, `setting_option`,
   `setting_url`, `setting_site_root`, or `setting_empty`. `params.key` is the offending setting key.
-- In the result of a batch image deletion, each item in `failed` has the same `code` / `error` / `params` plus the
+- In the result of a batch image update or deletion, each item in `failed` has the same `code` / `error` / `params` plus the
   image `id`. A failed cloud drive authorization result (`GET /api/admin/channel-oauth/result`) carries the same three fields.
 
 ### Errors from the image access endpoints
@@ -178,8 +178,8 @@ The group pages list the status codes each endpoint can actually return.
   same key by the same user return the same image. The retention period is the runtime setting
   `idempotency_key_ttl_hours`, 24 hours by default. Keys are scoped per user.
 - **Request bodies**: JSON endpoints use `application/json`. File uploads use `multipart/form-data` with the file in
-  the `file` field; the optional `exif_policy` and `ttl` are read only from form fields (never from URL query
-  parameters), at most 1 KiB each.
+  the `file` field; the optional `exif_policy`, `ttl`, `private`, `signed_ttl` and `tags` are read only from form fields
+  (never from URL query parameters), at most 1 KiB per field value.
 - **Base URL**: the API shares the site's origin, with the path prefixes shown above and no version segment.
 
 ## Groups

@@ -88,7 +88,9 @@ func (h *Handlers) HandleTokenCreate(w http.ResponseWriter, r *http.Request) {
 		ExpiresInHours int64  `json:"expires_in_hours"` // 有效期小时数;缺省或 0 表示永久
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, userBodyLimit)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil ||
 		req.Name == "" || utf8.RuneCountInString(req.Name) > tokenNameMaxLen ||
 		req.ExpiresInHours < 0 || req.ExpiresInHours > config.MaxDurationHours {
 		httpx.WriteError(h.cfg.Logger, w, http.StatusBadRequest, errcode.TokenRequestInvalid,

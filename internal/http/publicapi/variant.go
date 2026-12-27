@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/x-haose/imgyoung/internal/core/variants"
 	"github.com/x-haose/imgyoung/internal/infra/db/sqlc"
 	"github.com/x-haose/imgyoung/internal/infra/imaging"
 )
@@ -157,8 +158,9 @@ func (h *Handlers) formatAllowed(f string) bool {
 // @param cache 缓存策略
 func (h *Handlers) serveVariant(w http.ResponseWriter, r *http.Request, row sqlc.GetImageBlobRow,
 	req variantRequest, cache cacheMode) {
-	// 衍生图内容由(原图 + 宽度 + 格式)唯一决定,据此构造强 ETag。
-	etag := `"` + row.Sha256 + "-" + strconv.Itoa(req.params.Width) + "-" + req.params.Format + `"`
+	quality, tuning := variants.EncodeParams(h.cfg.Settings(), req.params.Format)
+	// 衍生图内容由(原图 + 宽度 + 格式 + 质量档 + 编码调参)唯一决定,据此构造强 ETag。
+	etag := fmt.Sprintf(`"%s-%d-%s-q%d-m%d"`, row.Sha256, req.params.Width, req.params.Format, quality, tuning)
 	if match := r.Header.Get("If-None-Match"); match == etag {
 		writeNotModified(w, etag, cache, req.varyAccept)
 		return

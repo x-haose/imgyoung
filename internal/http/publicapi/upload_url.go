@@ -28,6 +28,7 @@ type urlUploadRequest struct {
 	TTL        json.RawMessage `json:"ttl"`         // 有效期秒数或 "never";省略表示未显式指定
 	Private    bool            `json:"private"`     // 是否作为私有图保存
 	SignedTTL  json.RawMessage `json:"signed_ttl"`  // 私有图响应里签名链接的有效秒数,省略为 24 小时
+	Tags       []string        `json:"tags"`        // 挂在这张图上的标签,省略或空表示不挂
 }
 
 // HandleUploadURL 处理数据面 URL 转存(Bearer Token 认证)。
@@ -83,6 +84,7 @@ func (h *Handlers) serveUploadURL(w http.ResponseWriter, r *http.Request, userID
 		TTL:            req.ttl,
 		TTLSet:         req.ttlSet,
 		Private:        req.priv.private,
+		Tags:           req.tags,
 	}, req.priv.signedTTL)
 }
 
@@ -94,6 +96,7 @@ type urlUpload struct {
 	ttl      time.Duration      // 显式指定的有效时长,仅 ttlSet 为 true 时生效;0 表示显式永久
 	ttlSet   bool               // 请求是否显式指定了 ttl
 	priv     privacy            // 私有选项
+	tags     []string           // 归一去重后的标签名
 }
 
 // parseURLUpload 解析 URL 转存的请求体并校验参数。
@@ -132,11 +135,17 @@ func (h *Handlers) parseURLUpload(w http.ResponseWriter, r *http.Request, set co
 		h.writePrivacyInvalid(w)
 		return urlUpload{}, false
 	}
+	normTags, ok := h.parseUploadTags(w, req.Tags)
+	if !ok {
+		return urlUpload{}, false
+	}
 	name := req.FileName
 	if name == "" {
 		name = urlfetch.FileName(req.URL)
 	}
-	return urlUpload{url: req.URL, fileName: name, policy: policy, ttl: ttl, ttlSet: ttlSet, priv: priv}, true
+	return urlUpload{
+		url: req.URL, fileName: name, policy: policy, ttl: ttl, ttlSet: ttlSet, priv: priv, tags: normTags,
+	}, true
 }
 
 // respondExisting 幂等键命中时直接返回第一次的结果。

@@ -1,8 +1,11 @@
 package adminapi
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/x-haose/imgyoung/internal/core/audit"
@@ -13,16 +16,8 @@ import (
 	"github.com/x-haose/imgyoung/internal/infra/imaging"
 )
 
-// exportPayload 元数据全量导出的结构:图在哪些渠道、key、哈希全部在内,
-// 渠道凭证与密码哈希天然剔除——即便项目停更,持有者也能凭此自救。
-type exportPayload struct {
-	Users        []userItem              `json:"users"`         // 用户(无凭证材料)
-	Channels     []channel.Info          `json:"channels"`      // 渠道描述(无配置与凭证)
-	Tokens       []tokenExportItem       `json:"tokens"`        // Token 元数据(仅前缀)
-	Images       []imageExportItem       `json:"images"`        // 上传引用全量
-	Blobs        []blobExportItem        `json:"blobs"`         // 物理图全量(含哈希与对象键)
-	BlobChannels []blobChannelExportItem `json:"blob_channels"` // 副本分布全量
-}
+// exportBufferSize 元数据导出流式写出的缓冲字节数。
+const exportBufferSize = 64 << 10
 
 // tokenExportItem 导出的 Token 元数据(无哈希)。
 type tokenExportItem struct {
@@ -81,140 +76,255 @@ type blobChannelExportItem struct {
 	UpdatedAt       string `json:"updated_at"`        // 状态最近更新时刻,UTC 文本
 }
 
-// HandleExport 导出全部元数据(仅管理员路由),渠道凭证脱敏。
+// exportPreflight 写响应头前先行读取的小表快照,用于在落头前捕获数据库故障并构建图片标签索引。
+type exportPreflight struct {
+	users       []sqlc.ListUsersWithUsageRow // 用户与用量行
+	channels    []channel.Info               // 渠道脱敏描述
+	tokens      []sqlc.ListTokensExportRow   // Token 元数据行
+	tagsByImage map[string][]string          // 图片短 ID → 已排序标签名列表
+}
+
+// HandleExport 流式导出全部元数据(仅管理员路由),渠道凭证与密码哈希脱敏。
 func (h *Handlers) HandleExport(w http.ResponseWriter, r *http.Request) {
-	payload, err := h.collectExport(r.Context())
+	pre, err := h.prepareExport(r.Context())
 	if err != nil {
 		h.cfg.Logger.Error("导出元数据失败", "err", err)
 		httpx.WriteError(h.cfg.Logger, w, http.StatusInternalServerError, errcode.Internal)
 		return
 	}
-	h.recordAudit(r.Context(), audit.ActionDataExport, "", "")
 	w.Header().Set("Content-Disposition", `attachment; filename="imgyoung-export.json"`)
-	httpx.WriteJSON(h.cfg.Logger, w, http.StatusOK, payload)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if err := h.streamExport(r.Context(), w, pre); err != nil {
+		h.cfg.Logger.Error("流式写出导出元数据中断", "err", err)
+		return
+	}
+	h.recordAudit(r.Context(), audit.ActionDataExport, "", "")
 }
 
-// collectExport 逐分区读出导出内容;任一分区失败整体失败,错误带分区名。
-// @param ctx 上下文
-// @return 导出内容
-// @return 错误
-func (h *Handlers) collectExport(ctx context.Context) (exportPayload, error) {
+// prepareExport 在落响应头之前读取小体积配置与标签关联表,任一失败即整体返回错误。
+// @param ctx 请求上下文
+// @return 前置小表快照
+// @return 查询失败时的错误
+func (h *Handlers) prepareExport(ctx context.Context) (exportPreflight, error) {
 	users, err := h.cfg.Queries.ListUsersWithUsage(ctx)
 	if err != nil {
-		return exportPayload{}, fmt.Errorf("users: %w", err)
+		return exportPreflight{}, fmt.Errorf("users: %w", err)
 	}
 	channels, err := h.cfg.Admin.List(ctx)
 	if err != nil {
-		return exportPayload{}, fmt.Errorf("channels: %w", err)
+		return exportPreflight{}, fmt.Errorf("channels: %w", err)
 	}
 	tokens, err := h.cfg.Queries.ListTokensExport(ctx)
 	if err != nil {
-		return exportPayload{}, fmt.Errorf("tokens: %w", err)
-	}
-	images, err := h.cfg.Queries.ListImagesExport(ctx)
-	if err != nil {
-		return exportPayload{}, fmt.Errorf("images: %w", err)
+		return exportPreflight{}, fmt.Errorf("tokens: %w", err)
 	}
 	imageTags, err := h.cfg.Queries.ListImageTagsExport(ctx)
 	if err != nil {
-		return exportPayload{}, fmt.Errorf("image_tags: %w", err)
+		return exportPreflight{}, fmt.Errorf("image_tags: %w", err)
 	}
-	blobs, err := h.cfg.Queries.ListBlobsExport(ctx)
-	if err != nil {
-		return exportPayload{}, fmt.Errorf("blobs: %w", err)
+	tagsByImage := make(map[string][]string, len(imageTags))
+	for _, tr := range imageTags {
+		tagsByImage[tr.ImageID] = append(tagsByImage[tr.ImageID], tr.Name)
 	}
-	blobChannels, err := h.cfg.Queries.ListBlobChannelsExport(ctx)
-	if err != nil {
-		return exportPayload{}, fmt.Errorf("blob_channels: %w", err)
-	}
-	return exportPayload{
-		Users:        usersExport(users),
-		Channels:     channels,
-		Tokens:       tokensExport(tokens),
-		Images:       imagesExport(images, imageTags),
-		Blobs:        blobsExport(blobs),
-		BlobChannels: blobChannelsExport(blobChannels),
+	return exportPreflight{
+		users: users, channels: channels, tokens: tokens, tagsByImage: tagsByImage,
 	}, nil
 }
 
-// usersExport 把用户行映射为导出项(无凭证材料)。
-// @param rows 用户与用量行
-// @return 导出项
-func usersExport(rows []sqlc.ListUsersWithUsageRow) []userItem {
-	items := make([]userItem, 0, len(rows))
-	for _, u := range rows {
-		items = append(items, userItem{
-			ID: u.ID, Name: u.Name, Role: u.Role, QuotaBytes: nullableInt(u.QuotaBytes),
-			DefaultTTLHours: nullableInt(u.DefaultTtlHours), Disabled: u.Disabled != 0, CreatedAt: u.CreatedAt,
-			UsedBytes: u.UsedBytes, ImageCount: u.ImageCount,
-		})
-	}
-	return items
+// exportStream 按顶层对象字段顺序逐段、逐项流式写出 JSON,避免大表同时驻留内存。
+type exportStream struct {
+	bw    *bufio.Writer // 带缓冲的输出流
+	first bool          // 是否尚未写出顶层首个字段
+	err   error         // 粘滞错误,任一步失败后后续写入短路
 }
 
-// tokensExport 把 Token 行映射为导出项(仅前缀,无哈希)。
-// @param rows Token 导出行
-// @return 导出项
-func tokensExport(rows []sqlc.ListTokensExportRow) []tokenExportItem {
-	items := make([]tokenExportItem, 0, len(rows))
-	for _, t := range rows {
-		items = append(items, tokenExportItem{
-			ID: t.ID, UserID: t.UserID, Name: t.Name, Prefix: t.Prefix,
-			Scopes: t.Scopes, RevokedAt: nullableStr(t.RevokedAt), CreatedAt: t.CreatedAt,
-		})
+// writeRaw 向缓冲流写入一段文本,记录首个错误。
+// @param text 待写入的 JSON 片段
+func (s *exportStream) writeRaw(text string) {
+	if s.err != nil {
+		return
 	}
-	return items
+	_, s.err = s.bw.WriteString(text)
 }
 
-// imagesExport 把上传引用行映射为导出项,可空列以 null 表达。
-// @param rows 引用行
-// @param tagRows 全部图片与标签的关联,按图片与标签名排序
-// @return 导出项
-func imagesExport(rows []sqlc.ListImagesExportRow, tagRows []sqlc.ListImageTagsExportRow) []imageExportItem {
-	tagsByImage := make(map[string][]string, len(tagRows))
-	for _, tr := range tagRows {
-		tagsByImage[tr.ImageID] = append(tagsByImage[tr.ImageID], tr.Name)
+// writeBytes 向缓冲流写入一段字节,记录首个错误。
+// @param raw 待写入的字节
+func (s *exportStream) writeBytes(raw []byte) {
+	if s.err != nil {
+		return
 	}
-	items := make([]imageExportItem, 0, len(rows))
-	for _, r := range rows {
-		items = append(items, imageExportItem{
-			ID: r.ID, BlobID: r.BlobID, UserID: r.UserID, TokenID: nullableInt(r.TokenID),
-			FileName: r.FileName, ObjectKey: nullableStr(r.ObjectKey), ExpireAt: nullableStr(r.ExpireAt),
-			TTLSeconds: nullableInt(r.TtlSeconds), LastPublicAccessAt: nullableStr(r.LastPublicAccessAt),
-			AccessCount: r.AccessCount, PendingCleanup: r.PendingCleanup != 0, CleanupExempt: r.CleanupExempt != 0,
-			Private: r.Private != 0, Tags: tagList(tagsByImage[r.ID]), CreatedAt: r.CreatedAt,
-		})
-	}
-	return items
+	_, s.err = s.bw.Write(raw)
 }
 
-// blobsExport 把物理图行映射为导出项。
-// @param rows 物理图行
-// @return 导出项
-func blobsExport(rows []sqlc.Blob) []blobExportItem {
-	items := make([]blobExportItem, 0, len(rows))
-	for _, b := range rows {
-		items = append(items, blobExportItem{
-			ID: b.ID, Sha256: b.Sha256, Phash: imaging.PHashHex(b.Phash), StorageKey: b.StorageKey, Mime: b.Mime,
-			Size: b.Size, Width: b.Width, Height: b.Height, RefCount: b.RefCount,
-			PendingDelete: b.PendingDelete != 0, DeleteAfter: nullableStr(b.DeleteAfter), CreatedAt: b.CreatedAt,
-		})
+// writeExportSection 流式写出顶层对象中的一个数组分区;空切片恒输出 []。
+// @param s 导出写入器
+// @param name JSON 字段名
+// @param rows 源数据切片
+// @param project 单行到导出项的投影函数
+func writeExportSection[T any, R any](s *exportStream, name string, rows []T, project func(T) R) {
+	if s.err != nil {
+		return
 	}
-	return items
+	if !s.first {
+		s.writeRaw(",")
+	}
+	s.first = false
+	s.writeRaw(`"` + name + `":[`)
+	for i, row := range rows {
+		if i > 0 {
+			s.writeRaw(",")
+		}
+		raw, err := json.Marshal(project(row))
+		if err != nil {
+			s.err = err
+			return
+		}
+		s.writeBytes(raw)
+		if s.err != nil {
+			return
+		}
+	}
+	s.writeRaw("]")
 }
 
-// blobChannelsExport 把副本分布行映射为导出项。
-// @param rows 副本分布行
-// @return 导出项
-func blobChannelsExport(rows []sqlc.BlobChannel) []blobChannelExportItem {
-	items := make([]blobChannelExportItem, 0, len(rows))
-	for _, bc := range rows {
-		items = append(items, blobChannelExportItem{
-			BlobID: bc.BlobID, ChannelID: bc.ChannelID, State: bc.State, Attempts: bc.Attempts,
-			LastErrorReason: bc.LastErrorReason, LastError: bc.LastError, UpdatedAt: bc.UpdatedAt,
-		})
+// streamExport 按契约字段顺序逐分区查询并流式写出完整导出 JSON。
+// @param ctx 请求上下文
+// @param w 底层输出流
+// @param pre 前置小表快照
+// @return 查询或写出失败时的错误
+func (h *Handlers) streamExport(ctx context.Context, w io.Writer, pre exportPreflight) error {
+	s := exportStream{bw: bufio.NewWriterSize(w, exportBufferSize), first: true}
+	s.writeRaw("{")
+	writeExportSection(&s, "users", pre.users, userExportOf)
+	pre.users = nil
+	writeExportSection(&s, "channels", pre.channels, func(c channel.Info) channel.Info { return c })
+	pre.channels = nil
+	writeExportSection(&s, "tokens", pre.tokens, tokenExportOf)
+	pre.tokens = nil
+	if err := h.writeImagesSection(ctx, &s, pre.tagsByImage); err != nil {
+		return err
 	}
-	return items
+	pre.tagsByImage = nil
+	if err := h.writeBlobsSection(ctx, &s); err != nil {
+		return err
+	}
+	if err := h.writeBlobChannelsSection(ctx, &s); err != nil {
+		return err
+	}
+	s.writeRaw("}\n")
+	if s.err != nil {
+		return s.err
+	}
+	return s.bw.Flush()
+}
+
+// writeImagesSection 查询并流式写出 images 分区,返回后原始行切片即可被回收。
+// @param ctx 请求上下文
+// @param s 导出写入器
+// @param tagsByImage 图片短 ID → 标签名列表
+// @return 查询或写出错误
+func (h *Handlers) writeImagesSection(ctx context.Context, s *exportStream,
+	tagsByImage map[string][]string) error {
+	if s.err != nil {
+		return s.err
+	}
+	rows, err := h.cfg.Queries.ListImagesExport(ctx)
+	if err != nil {
+		return fmt.Errorf("images: %w", err)
+	}
+	writeExportSection(s, "images", rows, func(r sqlc.ListImagesExportRow) imageExportItem {
+		return imageExportOf(r, tagsByImage[r.ID])
+	})
+	return s.err
+}
+
+// writeBlobsSection 查询并流式写出 blobs 分区,返回后原始行切片即可被回收。
+// @param ctx 请求上下文
+// @param s 导出写入器
+// @return 查询或写出错误
+func (h *Handlers) writeBlobsSection(ctx context.Context, s *exportStream) error {
+	if s.err != nil {
+		return s.err
+	}
+	rows, err := h.cfg.Queries.ListBlobsExport(ctx)
+	if err != nil {
+		return fmt.Errorf("blobs: %w", err)
+	}
+	writeExportSection(s, "blobs", rows, blobExportOf)
+	return s.err
+}
+
+// writeBlobChannelsSection 查询并流式写出 blob_channels 分区。
+// @param ctx 请求上下文
+// @param s 导出写入器
+// @return 查询或写出错误
+func (h *Handlers) writeBlobChannelsSection(ctx context.Context, s *exportStream) error {
+	if s.err != nil {
+		return s.err
+	}
+	rows, err := h.cfg.Queries.ListBlobChannelsExport(ctx)
+	if err != nil {
+		return fmt.Errorf("blob_channels: %w", err)
+	}
+	writeExportSection(s, "blob_channels", rows, blobChannelExportOf)
+	return s.err
+}
+
+// userExportOf 把单行用户与用量映射为导出项(无凭证材料)。
+// @param u 用户与用量行
+// @return 导出项
+func userExportOf(u sqlc.ListUsersWithUsageRow) userItem {
+	return userItem{
+		ID: u.ID, Name: u.Name, Role: u.Role, QuotaBytes: nullableInt(u.QuotaBytes),
+		DefaultTTLHours: nullableInt(u.DefaultTtlHours), Disabled: u.Disabled != 0, CreatedAt: u.CreatedAt,
+		UsedBytes: u.UsedBytes, ImageCount: u.ImageCount,
+	}
+}
+
+// tokenExportOf 把单行 Token 映射为导出项(仅前缀,无哈希)。
+// @param t Token 导出行
+// @return 导出项
+func tokenExportOf(t sqlc.ListTokensExportRow) tokenExportItem {
+	return tokenExportItem{
+		ID: t.ID, UserID: t.UserID, Name: t.Name, Prefix: t.Prefix,
+		Scopes: t.Scopes, RevokedAt: nullableStr(t.RevokedAt), CreatedAt: t.CreatedAt,
+	}
+}
+
+// imageExportOf 把单行上传引用映射为导出项,可空列以 null 表达。
+// @param r 引用导出行
+// @param names 已按名称排序的标签切片
+// @return 导出项
+func imageExportOf(r sqlc.ListImagesExportRow, names []string) imageExportItem {
+	return imageExportItem{
+		ID: r.ID, BlobID: r.BlobID, UserID: r.UserID, TokenID: nullableInt(r.TokenID),
+		FileName: r.FileName, ObjectKey: nullableStr(r.ObjectKey), ExpireAt: nullableStr(r.ExpireAt),
+		TTLSeconds: nullableInt(r.TtlSeconds), LastPublicAccessAt: nullableStr(r.LastPublicAccessAt),
+		AccessCount: r.AccessCount, PendingCleanup: r.PendingCleanup != 0, CleanupExempt: r.CleanupExempt != 0,
+		Private: r.Private != 0, Tags: tagList(names), CreatedAt: r.CreatedAt,
+	}
+}
+
+// blobExportOf 把单行物理图映射为导出项。
+// @param b 物理图行
+// @return 导出项
+func blobExportOf(b sqlc.Blob) blobExportItem {
+	return blobExportItem{
+		ID: b.ID, Sha256: b.Sha256, Phash: imaging.PHashHex(b.Phash), StorageKey: b.StorageKey, Mime: b.Mime,
+		Size: b.Size, Width: b.Width, Height: b.Height, RefCount: b.RefCount,
+		PendingDelete: b.PendingDelete != 0, DeleteAfter: nullableStr(b.DeleteAfter), CreatedAt: b.CreatedAt,
+	}
+}
+
+// blobChannelExportOf 把单行副本分布映射为导出项。
+// @param bc 副本分布行
+// @return 导出项
+func blobChannelExportOf(bc sqlc.BlobChannel) blobChannelExportItem {
+	return blobChannelExportItem{
+		BlobID: bc.BlobID, ChannelID: bc.ChannelID, State: bc.State, Attempts: bc.Attempts,
+		LastErrorReason: bc.LastErrorReason, LastError: bc.LastError, UpdatedAt: bc.UpdatedAt,
+	}
 }
 
 // tagList 把标签名切片规整为非 nil,导出的 JSON 里没有标签时是 [] 而不是 null。

@@ -190,3 +190,70 @@ func TestUploadURLRejectsNonImage(t *testing.T) {
 		t.Fatalf("状态码 = %d, 期望 415; body=%s", resp.StatusCode, raw)
 	}
 }
+
+// TestUploadURLTags 验证数据面与后台 URL 转存直接挂标签:归一去重落库,非法标签在抓取远端前返回 400。
+func TestUploadURLTags(t *testing.T) {
+	stub := &stubFetcher{data: pngPayload(t), ctype: "image/png"}
+	ts := newTestServer(t, func(cfg *testConfig, _ testEnv) {
+		cfg.Public.Fetch = stub
+	})
+	client, csrf := adminSession(t, ts)
+
+	resp, raw := postUploadURL(t, ts, `{"url":"https://example.com/tagged.png","tags":[" 旅行 ","blog","旅行"]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("数据面 URL 转存带标签状态码 = %d, 期望 200; body=%s", resp.StatusCode, raw)
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("解析转存响应: %v", err)
+	}
+	detail := adminReq(t, client, csrf, http.MethodGet, ts.URL+"/api/admin/images/"+out.ID, "")
+	defer closeBody(t, detail)
+	var img struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.NewDecoder(detail.Body).Decode(&img); err != nil {
+		t.Fatalf("解析图片详情: %v", err)
+	}
+	if len(img.Tags) != 2 || img.Tags[0] != "blog" || img.Tags[1] != "旅行" {
+		t.Fatalf("转存落库标签 = %v, 期望 [blog 旅行]", img.Tags)
+	}
+
+	// 后台会话 URL 转存同样支持 tags。
+	adminUp := adminReq(t, client, csrf, http.MethodPost, ts.URL+"/api/admin/upload/url",
+		`{"url":"https://example.com/admin.png","tags":["ops"]}`)
+	closeBody(t, adminUp)
+	if adminUp.StatusCode != http.StatusOK {
+		t.Fatalf("后台 URL 转存带标签状态码 = %d, 期望 200", adminUp.StatusCode)
+	}
+
+	// 非法标签与超限标签必须在抓取远端前直接 400 拒绝。
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = "tag-" + strings.Repeat("a", i+1)
+	}
+	manyJSON, err := json.Marshal(map[string]any{"url": "https://example.com/never.png", "tags": tooMany})
+	if err != nil {
+		t.Fatalf("构造超限请求: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		code string
+	}{
+		"空白标签名": {`{"url":"https://example.com/never.png","tags":["   "]}`, "tag_invalid"},
+		"超过上限":  {string(manyJSON), "tag_too_many"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub.got = ""
+			badResp, badRaw := postUploadURL(t, ts, tc.body)
+			if badResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(badRaw), tc.code) {
+				t.Fatalf("状态码=%d body=%s, 期望 400 %s", badResp.StatusCode, badRaw, tc.code)
+			}
+			if stub.got != "" {
+				t.Fatalf("标签校验失败仍抓取了远端地址 %q", stub.got)
+			}
+		})
+	}
+}

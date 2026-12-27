@@ -159,17 +159,18 @@ func (r *Runner) reclaimOrphans(ctx context.Context, h channel.Handle, orphans [
 	return deleted
 }
 
-// requeuePhantoms 处理幻影副本:DB 记为就绪、渠道缺失的,回退 pending 并重新入队补齐。
+// requeuePhantoms 处理幻影副本:DB 记为就绪、渠道缺失的,回退 pending 并批量入补课队列补齐。
 // @Description: 列举在查副本记录之前:列举越过之后才写入、随即记为就绪的对象不在列举结果里,复位前逐个再查一次
 // 对象,确实不存在才算幻影——否则刚上传的图会被复位成 pending,而补齐找不到别的源,从此读不到。
-// 复位失败的行跳过不计数;入队失败只告警,pending 行由下一轮对账扫描兜底入队。
+// 复位失败的行跳过不计数;入队走受带宽限制的 backfill 队列,入队失败只告警,pending 行由恢复扫描兜底入队。
+// @param ctx 控制超时与取消
 // @param h 目标渠道
 // @param done DB 记为就绪的对象键 → blob 主键
 // @param onChannel 渠道上实际存在的对象键 → 字节数
-// @return 复位并重新入队的副本数
+// @return 成功复位为 pending 的副本数
 func (r *Runner) requeuePhantoms(ctx context.Context, h channel.Handle,
 	done, onChannel map[string]int64) int {
-	requeued := 0
+	var phantomBlobIDs []int64
 	for key, blobID := range done {
 		if _, ok := onChannel[key]; ok || !r.missing(ctx, h, key) {
 			continue
@@ -181,12 +182,15 @@ func (r *Runner) requeuePhantoms(ctx context.Context, h channel.Handle,
 			r.cfg.Logger.Warn("幻影副本重置失败", "channel", h.Name, "key", key, "err", err)
 			continue
 		}
-		if _, err := r.client.Insert(ctx, ReplicateArgs{BlobID: blobID, ChannelID: h.ID}, nil); err != nil {
-			r.cfg.Logger.Warn("幻影副本补齐入队失败,待恢复扫描兜底", "channel", h.Name, "key", key, "err", err)
-		}
-		requeued++
+		phantomBlobIDs = append(phantomBlobIDs, blobID)
 	}
-	return requeued
+	if len(phantomBlobIDs) > 0 {
+		if err := r.EnqueueBackfill(ctx, h.ID, phantomBlobIDs); err != nil {
+			r.cfg.Logger.Warn("幻影副本补齐入队失败,待恢复扫描兜底",
+				"channel", h.Name, "count", len(phantomBlobIDs), "err", err)
+		}
+	}
+	return len(phantomBlobIDs)
 }
 
 // missing 再查一次对象,确认它确实不在渠道上。

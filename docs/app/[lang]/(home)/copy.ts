@@ -61,32 +61,32 @@ export const COPY: Record<Language, HomeCopy> = {
     featuresTitle: '稳定性第一',
     features: [
       {
-        title: '多渠道主备容灾',
-        body: '优先级表达主备，健康探测自动降级；上传失败顺延下一渠道，可要求同步写够 N 份；副本补齐任务持久化，进程重启不丢。',
+        title: '多渠道主备容灾与迁移',
+        body: '优先级表达主备，健康探测自动降级，上传可要求同步写够 N 份；支持新建渠道无停机迁移存量图片，后台补课可按总带宽限速。',
       },
       {
         title: '渠道存储加密',
-        body: '基于 rclone crypt，内容与文件名都加密，渠道商只见密文；密钥由主密钥派生，标准 rclone 工具即可自行解密。',
+        body: '基于 rclone crypt，内容与文件名都加密，渠道商只见密文；密钥由主密钥派生，导出配置后用标准 rclone 即可独立解密。',
       },
       {
         title: '元数据库自动备份',
-        body: '定时快照写到每个健康渠道，各渠道各自保留最近 N 份；后台可浏览快照并从中恢复。',
+        body: '定时快照写到每个健康渠道，各渠道各自保留最近 N 份；后台可浏览快照并恢复，也可直接从渠道对象找回图片记录。',
       },
       {
-        title: '生命周期',
-        body: '有效期三层可设、访问即续期；长期无人访问的冷图进待清理列表，由管理员决定删留。',
+        title: '私有图片与生命周期',
+        body: '公开图长期缓存，私有图片凭有时效的签名链接访问；有效期三层可设、访问即续期，长期无人访问的冷图进待清理列表人工裁决。',
       },
       {
-        title: '后台查重',
-        body: '字节完全相同的图自动合并成一份；感知哈希相似的图并排给管理员裁决，上传路径不受影响。',
+        title: '后台查重与标签整理',
+        body: '字节完全相同的图自动合并，感知哈希相似的图并排裁决；支持图片标签、多维筛选排序与跨页批量操作。',
       },
       {
-        title: '多种上传入口',
-        body: 'HTTP API、PicGo / PicList、S3 协议（PicList 内置，PicGo 装插件即可）、URL 转存与后台拖拽粘贴，共用一条上传管道。',
+        title: '上传与批量导入',
+        body: 'HTTP API、PicGo / PicList、S3 协议、URL 转存与后台拖拽粘贴；支持扫描站点地图或 Markdown 批量转存并导出新旧链接对照表。',
       },
       {
-        title: '按需处理',
-        body: '?w= 按预设宽度缩放，按浏览器能力返回 WebP，结果缓存在本地磁盘；原图 URL 不变，适合交给 CDN 长期缓存。',
+        title: '按需处理与 EXIF 伪装',
+        body: '上传可选剥离元数据或写入自洽的假相机与城市 EXIF；访问时 ?w= 按预设宽度缩放、自动协商 WebP，结果缓存在本地磁盘。',
       },
       {
         title: '多用户与权限',
@@ -155,32 +155,32 @@ export const COPY: Record<Language, HomeCopy> = {
     featuresTitle: 'Reliability first',
     features: [
       {
-        title: 'Multi-channel failover',
-        body: 'Priority defines primary and backups, and health checks demote failing channels. A failed upload moves on to the next channel, you can require N synchronous copies, and replication jobs survive restarts.',
+        title: 'Failover and channel migration',
+        body: 'Priority defines primary and backups, health checks demote failing channels, and uploads can require N synchronous copies. Migrate channels with zero downtime and optional backfill throttling.',
       },
       {
         title: 'Channel encryption',
-        body: 'Built on rclone crypt: content and file names are encrypted, so the provider sees only ciphertext. Keys derive from the master key, and stock rclone can decrypt the data on its own.',
+        body: 'Built on rclone crypt: content and file names are encrypted, so providers see only ciphertext. Keys derive from the master key, and stock rclone decrypts exported configs on its own.',
       },
       {
         title: 'Automatic metadata backups',
-        body: 'Scheduled snapshots are written to every healthy channel, each keeping its own latest N. Browse and restore them in the admin console.',
+        body: 'Scheduled snapshots are written to every healthy channel, each keeping its own latest N. Browse and restore them in the console, or recover image records from channel objects.',
       },
       {
-        title: 'Lifecycle',
-        body: 'Expiry at three levels with renew-on-access. Images nobody has opened for a long time land in a cleanup queue, and an admin decides what goes.',
+        title: 'Private images and lifecycle',
+        body: 'Public links cache for a year while private images require time-limited signed links. Expiry resolves across three levels with renew-on-access, and cold images queue for manual review.',
       },
       {
-        title: 'Deduplication',
-        body: 'Byte-identical images merge automatically; perceptually similar ones are shown side by side for an admin to judge. The upload path never waits on it.',
+        title: 'Deduplication and image tags',
+        body: 'Byte-identical images merge automatically and perceptually similar ones queue for side-by-side review; organize libraries with tags, multi-field sorting, and cross-page bulk actions.',
       },
       {
-        title: 'Many ways to upload',
-        body: 'HTTP API, PicGo / PicList, the S3 protocol (built into PicList, one plugin away in PicGo), URL import, and drag-and-drop in the admin console — all through one pipeline.',
+        title: 'Uploads and bulk import',
+        body: 'HTTP API, PicGo / PicList, the S3 protocol, URL import, and console drag-and-drop; scan sitemaps or Markdown to transfer images in bulk and export an old-to-new link mapping.',
       },
       {
-        title: 'On-demand processing',
-        body: 'Resize with ?w= to preset widths and serve WebP to browsers that accept it, cached on local disk. Original URLs never change, so a CDN can cache them for a year.',
+        title: 'On-demand variants and EXIF spoofing',
+        body: 'Strip metadata on upload or replace it with consistent fake camera and city EXIF; resize with ?w= to preset widths and serve WebP automatically, cached on local disk.',
       },
       {
         title: 'Users and permissions',

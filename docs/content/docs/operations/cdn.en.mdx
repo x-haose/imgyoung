@@ -23,19 +23,20 @@ The image routes send these headers:
 
 | Response | `Cache-Control` | `ETag` | `Vary` |
 |---|---|---|---|
-| Original under `/i/<short ID>` | `public, max-age=31536000, immutable` | `"<sha256>"` | `Accept` when a JPEG, PNG or WebP is requested without `format` (or with `format=auto`) |
-| Variant under `/i/<short ID>` (resized or converted) | Same as above | `"<sha256>-<width>-<format>"`, with width `0` when not resized | `Accept` when the target format was negotiated |
-| Original or variant under `/o/` | `public, no-cache` | Same as above | Same as above |
+| Public original under `/i/<short ID>` | `public, max-age=31536000, immutable` | `"<sha256>"` | `Accept` when a JPEG, PNG or WebP is requested without `format` (or with `format=auto`) |
+| Public variant under `/i/<short ID>` (resized or converted) | Same as above | Covers `<sha256>`, target width (`0` when not resized), target format and active encoding quality settings | `Accept` when the target format was negotiated |
+| Public original or variant under `/o/` | `public, no-cache` | Same as above | Same as above |
+| Private image (original or variant with a valid signature) | `private, no-store` | Same as the public counterpart | Same as the public counterpart |
 | Original served instead when processing failed | `no-store` | None | None |
 | `If-None-Match` matches (304) | Same as the matching 200 response | Same | Same |
-| 302 (`redirect` mode) | `no-store` | None | None |
-| Invalid parameters (400), hotlink rejection (403), not found or expired (404), metadata lookup failure (500, retryable), no channel can read the image (503) | None | None | None |
+| 302 (`redirect` mode, public originals only) | `no-store` | None | None |
+| Invalid parameters (400), hotlink rejection (403), not found, expired or private without a valid signature (404), metadata lookup failure (500, retryable), no channel can read the image (503) | None | None | None |
 
-Originals also carry `Last-Modified`, set to the upload time.
+Originals also carry `Last-Modified`, set to the upload time. Private images are always proxied by this host even in `redirect` mode, never use 302 direct links, and are never stored by browsers or CDNs.
 
-The original behind `/i/<short ID>` never changes, which is why it is cached for a year. The one exception is when an administrator merges two images under **Duplicates**: from then on, the short ID of the merged-away image returns the image that was kept. A merge does not trigger cache purging, so CDNs and browsers keep returning the pre-merge image for as long as it stays cached (up to a year). If you need the change to show right away, purge that URL on the CDN by hand. See [Lifecycle and deduplication](../guides/lifecycle.mdx#deduplication).
+The public original behind `/i/<short ID>` never changes, which is why it is cached for a year. The one exception is when an administrator merges two images under **Duplicates**: from then on, the short ID of the merged-away image returns the image that was kept. A merge does not trigger cache purging, so CDNs and browsers keep returning the pre-merge image for as long as it stays cached (up to a year). If you need the change to show right away, purge that URL on the CDN by hand. See [Lifecycle and deduplication](../guides/lifecycle.mdx#deduplication).
 
-Changing the **Target formats** does not update the variants and negotiated responses of `/i/` links already cached by CDNs and browsers; they change only once the cache expires or you purge them on the CDN. `/o/` links pick up the new format at their next revalidation. Changing only the encoding settings (**WebP quality**, **JPEG quality**, **WebP effort**) updates neither kind of link: a variant's ETag depends only on the original, the width and the format, so revalidation still gets 304, and you have to purge the CDN by hand.
+When you change **Target formats** or the encoding quality settings (**WebP quality**, **JPEG quality**, **WebP effort**), a variant's strong `ETag` changes with them: `/o/` links receive a newly encoded variant at their next revalidation, whereas public `/i/` links already cached by CDNs and browsers for up to a year do not revalidate until the cache expires or you purge them on the CDN.
 
 `/o/<user ID>/<object key>` is the address S3 clients use, under an object key of their choosing. Uploading again with the same object key points it at the new image, so its responses may be cached but must be revalidated with the ETag before each use: an unchanged image gets 304, a re-pointed key gets the new image, and a deleted image gets 404. When sharing through a CDN, `/i/` links cache better.
 

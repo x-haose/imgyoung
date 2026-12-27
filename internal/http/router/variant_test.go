@@ -32,15 +32,17 @@ func setupVariants(t *testing.T, procMaxPixelsMP int64) (*httptest.Server, strin
 		applySettings(t, env.Store, func(s *config.Settings) {
 			s.ProcessWidths = []int{100, 200, 400}
 		})
-		procSet := env.Store.Current()
-		procSet.MaxPixelsMP = procMaxPixelsMP
 		store := variants.New(variants.Config{
 			Dir: vdir, Capacity: func() int64 { return 1 << 30 }, Queries: env.Queries, Logger: discard,
 		})
 		tc.Public.Variants = variants.NewService(variants.ServiceConfig{
-			Store:    store,
-			Settings: func() config.Settings { return procSet },
-			Logger:   discard,
+			Store: store,
+			Settings: func() config.Settings {
+				s := env.Store.Current()
+				s.MaxPixelsMP = procMaxPixelsMP
+				return s
+			},
+			Logger: discard,
 		})
 	})
 	return ts, vdir
@@ -254,5 +256,71 @@ func TestServeVariantDegradedFallbackNoStore(t *testing.T) {
 	}
 	if got := countFiles(t, vdir); got != 0 {
 		t.Fatalf("处理失败后缓存文件数 = %d, 期望 0(未落缓存)", got)
+	}
+}
+
+// TestServeVariantETagTracksQuality 验收:衍生图强 ETag 覆盖编码质量与调参;
+// 修改 process_quality_webp 后携带旧 If-None-Match 访问同一 URL 必须返回 200 新字节与新 ETag,而非 304。
+func TestServeVariantETagTracksQuality(t *testing.T) {
+	ts, vdir := setupVariants(t, 50)
+	up := uploadReq(t, ts, "a.png", bigPNG(t), nil)
+	defer closeBody(t, up)
+	id, _ := decodeUpload(t, up)
+	variantURL := ts.URL + "/i/" + id + "?w=200&format=webp"
+
+	fetchVariant := func(ifNoneMatch string) (*http.Response, []byte) {
+		req, err := http.NewRequest(http.MethodGet, variantURL, nil)
+		if err != nil {
+			t.Fatalf("构造衍生图请求: %v", err)
+		}
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("请求衍生图: %v", err)
+		}
+		defer closeBody(t, resp)
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("读取衍生图响应: %v", err)
+		}
+		return resp, raw
+	}
+
+	first, body1 := fetchVariant("")
+	etag1 := first.Header.Get("ETag")
+	if first.StatusCode != http.StatusOK || !strings.HasPrefix(etag1, `"`) || !strings.Contains(etag1, "-200-webp-q") {
+		t.Fatalf("首次响应 status=%d ETag=%q, 期望 200 与含质量调参的强 ETag", first.StatusCode, etag1)
+	}
+	notMod, _ := fetchVariant(etag1)
+	if notMod.StatusCode != http.StatusNotModified {
+		t.Fatalf("配置未变时 If-None-Match 状态码 = %d, 期望 304", notMod.StatusCode)
+	}
+
+	client, csrf := adminSession(t, ts)
+	cfgResp := adminReq(t, client, csrf, http.MethodPut, ts.URL+"/api/admin/config", `{"process_quality_webp":25}`)
+	closeBody(t, cfgResp)
+	if cfgResp.StatusCode != http.StatusOK {
+		t.Fatalf("修改 WebP 质量档状态码 = %d, 期望 200", cfgResp.StatusCode)
+	}
+
+	after, body2 := fetchVariant(etag1)
+	etag2 := after.Header.Get("ETag")
+	if after.StatusCode != http.StatusOK {
+		t.Fatalf("质量档变更后携带旧 ETag 状态码 = %d, 期望 200(不得误判 304)", after.StatusCode)
+	}
+	if etag2 == etag1 || !strings.Contains(etag2, "-q25-") {
+		t.Fatalf("新 ETag = %q(旧 %q), 期望体现 q25 新质量档", etag2, etag1)
+	}
+	if bytes.Equal(body1, body2) {
+		t.Fatal("质量档大幅变更后衍生图字节未变化")
+	}
+	if got := countFiles(t, vdir); got != 2 {
+		t.Fatalf("新质量档落盘后缓存文件数 = %d, 期望 2", got)
+	}
+	notMod2, _ := fetchVariant(etag2)
+	if notMod2.StatusCode != http.StatusNotModified {
+		t.Fatalf("携带新 ETag 状态码 = %d, 期望 304", notMod2.StatusCode)
 	}
 }

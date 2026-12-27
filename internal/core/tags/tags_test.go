@@ -47,6 +47,7 @@ func newImage(t *testing.T, q *sqlc.Queries, owner, id string) {
 	}
 }
 
+// names 读取图片当前的全部标签名。
 func names(t *testing.T, q *sqlc.Queries, id string) []string {
 	t.Helper()
 	got, err := q.ListImageTagNames(t.Context(), id)
@@ -101,5 +102,46 @@ func TestUpdate(t *testing.T) {
 	}
 	if got := names(t, q, "img1"); len(got) != 0 {
 		t.Fatalf("删除图片后标签关联仍在: %v", got)
+	}
+}
+
+// TestSetInTx 验证在调用方事务内整体替换标签,失败回滚不留半截状态。
+func TestSetInTx(t *testing.T) {
+	conn, q := dbtest.New(t)
+	ctx := t.Context()
+	newImage(t, q, sqlc.DefaultUserID, "tximg1")
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("开启事务: %v", err)
+	}
+	err = tags.SetInTx(ctx, q.WithTx(tx), sqlc.DefaultUserID, "tximg1", []string{" beta ", "alpha", "beta"})
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("SetInTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("提交事务: %v", err)
+	}
+	if got := names(t, q, "tximg1"); !reflect.DeepEqual(got, []string{"alpha", "beta"}) {
+		t.Fatalf("提交后标签 = %v, 期望 [alpha beta]", got)
+	}
+
+	// 事务内先改标签再因超限失败回滚,原有标签应完好无损。
+	many := make([]string, tags.MaxPerImage+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("tag-%d", i)
+	}
+	tx2, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("开启事务 2: %v", err)
+	}
+	if err := tags.SetInTx(ctx, q.WithTx(tx2), sqlc.DefaultUserID, "tximg1", many); !errors.Is(err, tags.ErrTooMany) {
+		_ = tx2.Rollback()
+		t.Fatalf("超限 SetInTx err = %v, 期望 ErrTooMany", err)
+	}
+	_ = tx2.Rollback()
+	if got := names(t, q, "tximg1"); !reflect.DeepEqual(got, []string{"alpha", "beta"}) {
+		t.Fatalf("回滚后标签 = %v, 期望保持 [alpha beta]", got)
 	}
 }

@@ -99,7 +99,7 @@ func NewService(cfg ServiceConfig) *Service {
 func (s *Service) GetOrProcess(ctx context.Context, blobID int64, p imaging.ProcessParams,
 	srcFn SourceFunc) ([]byte, string, error) {
 	set := s.set()
-	quality, tuning := encodeParams(set, p.Format)
+	quality, tuning := EncodeParams(set, p.Format)
 	key := Key(blobID, p.Width, p.Format, quality, tuning)
 
 	hit, ok, err := s.store.Get(ctx, blobID, key)
@@ -194,12 +194,12 @@ func EncodeSettingsFrom(set config.Settings) imaging.EncodeSettings {
 	}
 }
 
-// encodeParams 返回某格式对应的质量档与编码调参,用于算缓存键(须与实际编码一致)。
+// EncodeParams 返回某格式对应的质量档与编码调参,缓存键与衍生图 ETag 共用同一口径。
 // @param set 本次处理生效的配置快照
 // @param format 目标格式
 // @return 质量档
 // @return 编码调参(webp 为 method,jpeg 与 png 取 0)
-func encodeParams(set config.Settings, format string) (quality, tuning int) {
+func EncodeParams(set config.Settings, format string) (quality, tuning int) {
 	switch format {
 	case imaging.FormatWebP:
 		return set.ProcessQualityWebP, set.ProcessWebPMethod

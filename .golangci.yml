@@ -42,7 +42,7 @@ linters:
       require-explanation: true
       require-specific: true
     # 依赖方向:http → core → {infra, store};store 与 infra 是并列叶子。store 是公开包,不 import 任何 internal 包。
-    # deny 只列同项目内的越界目标,外部依赖不受限。
+    # deny 列跨层越界目标与封装在 infra 内的底层驱动。
     depguard:
       rules:
         store:
@@ -64,11 +64,15 @@ linters:
           deny:
             - pkg: github.com/x-haose/imgyoung/internal/http
               desc: core 不得依赖传输层(入站适配器只能反向依赖 core)
+            - pkg: modernc.org/sqlite
+              desc: 数据库驱动细节封装在 internal/infra/db,上层不得直接耦合具体驱动
         http:
           files: ["**/internal/http/**"]
           deny:
             - pkg: github.com/x-haose/imgyoung/store
               desc: 选路与容灾属于 core,传输层经 core 访问存储
+            - pkg: modernc.org/sqlite
+              desc: 数据库驱动细节封装在 internal/infra/db,上层不得直接耦合具体驱动
         # 测试环境装配(真实库 + 本地渠道)只供测试使用,生产代码引用它即把测试替身带进二进制。
         testonly:
           files: ["$all", "!$test"]

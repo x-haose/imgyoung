@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -287,5 +288,36 @@ func TestScanSimilarDisabled(t *testing.T) {
 	})
 	if n, err := m.ScanSimilarOnce(ctx); err != nil || n != 0 {
 		t.Fatalf("关闭时不应产生候选: n=%d err=%v", n, err)
+	}
+}
+
+// TestScanSimilarBatchesLargeCandidateSet 验证单轮命中超过批上限(500 对)时分批事务完整落库,且重扫幂等。
+func TestScanSimilarBatchesLargeCandidateSet(t *testing.T) {
+	conn, q := setup(t)
+	ctx := t.Context()
+	// 35 张相同 pHash 的物理图两两成对,共 35*34/2 = 595 对,跨越 500 对单批事务上限。
+	const blobs = 35
+	const wantPairs = blobs * (blobs - 1) / 2
+	for i := range blobs {
+		mkBlobWithPhash(t, ctx, q,
+			fmt.Sprintf("sha-%02d", i),
+			fmt.Sprintf("key-%02d", i),
+			fmt.Sprintf("imgbatch%02d", i),
+			0b0101)
+	}
+
+	m := newSimilarMerger(t, conn, q)
+	n, err := m.ScanSimilarOnce(ctx)
+	if err != nil {
+		t.Fatalf("跨批扫描失败: %v", err)
+	}
+	if n != wantPairs || countCandidates(t, conn, "pending") != wantPairs {
+		t.Fatalf("写入候选数 = %d(库内 %d), 期望 %d", n, countCandidates(t, conn, "pending"), wantPairs)
+	}
+
+	// 新建执行器使水位归零全量重扫:已存在的 595 对经唯一约束吸收,实际插入 0 条。
+	m2 := newSimilarMerger(t, conn, q)
+	if n2, err := m2.ScanSimilarOnce(ctx); err != nil || n2 != 0 {
+		t.Fatalf("全量重扫应幂等吸收: n=%d err=%v", n2, err)
 	}
 }
