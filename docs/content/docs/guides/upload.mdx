@@ -34,6 +34,9 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
   -F "file=@photo.jpg" \
   -F "ttl=604800" \
   -F "exif_policy=strip" \
+  -F "private=false" \
+  -F "tags=旅行" \
+  -F "tags=2026" \
   https://img.example.com/api/upload
 ```
 
@@ -44,9 +47,10 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
 | `exif_policy` | 否 | `strip`、`passthrough` 或 `spoof`。省略时用全局默认（默认为 `passthrough`），见下文 [EXIF 处理](#exif-处理) |
 | `private` | 否 | `true` 或 `false`（也接受 `1`、`0`），`true` 作为[私有图片](#私有图片)保存。省略为 `false` |
 | `signed_ttl` | 否 | 仅私有图片使用：响应里签名链接的有效秒数（1 到 31536000，即 365 天），省略为 86400（24 小时） |
+| `tags` | 否 | 图片标签，可重复传入多个 `tags` 表单字段。每个标签去掉首尾空白后 1 到 32 个字符、不含控制字符，区分大小写，单张图最多 20 个，挂在图片属主名下 |
 
-- `ttl`、`exif_policy`、`private` 和 `signed_ttl` 只从 multipart 表单字段读取，写在 URL 查询参数里不生效。
-- 这些字段各自最长 1 KiB，超出返回 400。
+- `ttl`、`exif_policy`、`private`、`signed_ttl` 和 `tags` 只从 multipart 表单字段读取，写在 URL 查询参数里不生效。
+- 这些字段单个值最长 1 KiB，超出返回 400。
 - 表单里的其他字段会被忽略。
 - 请求头 `Idempotency-Key` 可选，见[幂等键](#幂等键)。
 
@@ -55,7 +59,8 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
 ```json
 {
   "id": "R0RjUyP1UW",
-  "url": "https://img.example.com/i/R0RjUyP1UW"
+  "url": "https://img.example.com/i/R0RjUyP1UW",
+  "private": false
 }
 ```
 
@@ -137,6 +142,7 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
 | `ttl` | 否 | 同表单上传；数字 `3600` 与字符串 `"3600"`、`"never"` 都接受 |
 | `private` | 否 | 布尔值，同表单上传 |
 | `signed_ttl` | 否 | 同表单上传；数字与字符串都接受 |
+| `tags` | 否 | 字符串数组，每个标签去掉首尾空白后 1 到 32 个字符、不含控制字符，单张图最多 20 个，挂在图片属主名下 |
 
 返回体和 `Idempotency-Key` 的用法与表单上传相同。抓回的内容按字节判定格式，远端声明的 `Content-Type` 不参与判断。
 
@@ -173,9 +179,9 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
 - 「本地文件」：点击选择，或把图片拖进虚线框，可以多选。对话框打开期间，按 Ctrl / ⌘ + V 可以直接粘贴剪贴板里的图片。每次最多同时上传两个文件，其余排队。
 - 「链接转存」：填入图片地址后点「转存」，效果与 [URL 转存](#url-转存)相同。
 
-对话框下方的「有效期」（默认 / 永久 / 自定义小时数）和「EXIF」（默认 / 剥离 / 保留 / 伪装）对之后加入的文件生效。选「默认」时不传这个字段。
+对话框下方的「有效期」（默认 / 永久 / 自定义小时数）、「EXIF」（默认 / 剥离 / 保留 / 伪装）、「私有」开关与「标签」对之后加入的文件和链接转存生效。有效期和 EXIF 选「默认」时不传对应字段。
 
-关闭对话框不会中断进行中的上传。每张图上传成功后，列表里会显示它的链接，可以直接复制。
+关闭对话框不会中断进行中的上传。每张图上传成功后，列表里会显示它的链接供直接复制；多张图上传完成后，可一键复制全部链接。
 
 后台上传归属当前登录的账号，不需要 Token，图片详情里的「来源」显示为「后台上传 / 来源已删除」。后台上传与 Token 上传共用上传频率上限和上传并发上限。
 
@@ -214,8 +220,11 @@ curl -H "Authorization: Bearer imgy_xxxxxxxx" \
 | 400 | `upload_invalid_image` | 图片内容无法解析，包括动画 WebP |
 | 400 | `upload_ttl_invalid` | `ttl` 取值不合法 |
 | 400 | `upload_exif_policy` | `exif_policy` 取值不合法 |
-| 400 | `upload_field_too_long` | `ttl` 或 `exif_policy` 超过 1 KiB |
-| 400 | `url_body_invalid` / `url_required` / `url_scheme` / `url_blocked` | URL 转存：请求体不合法、`url` 为空、协议不是 http/https、目标不是公网地址 |
+| 400 | `upload_private_invalid` | `private` 或 `signed_ttl` 取值不合法 |
+| 400 | `upload_field_too_long` | `ttl`、`exif_policy`、`private`、`signed_ttl` 或单个 `tags` 字段超过 1 KiB |
+| 400 | `tag_invalid` | 标签名为空、超过 32 个字符或含控制字符 |
+| 400 | `tag_too_many` | 单张图片的标签超过 20 个 |
+| 400 | `url_body_invalid` / `url_required` / `url_scheme` / `url_blocked` | URL 转存：请求体不是合法 JSON、含未知字段（仅允许 `url`、`file_name`、`exif_policy`、`ttl`、`private`、`signed_ttl`、`tags`）或超过 8 KiB；`url` 为空；协议不是 http/https；目标不是公网地址 |
 | 401 | `upload_token_invalid` | Token 缺失、无效、已吊销、已过期，或所属用户已被禁用。只表示凭证本身有问题 |
 | 403 | `upload_token_scope` | Token 没有上传权限 |
 | 403 | `upload_quota_exceeded` | 存储配额已满 |

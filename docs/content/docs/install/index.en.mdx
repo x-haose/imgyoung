@@ -1,11 +1,11 @@
 ---
 title: Installation
-description: Five ways to install, compared - the install script, the Docker image, Docker Compose, release archives and building from source.
+description: "Six ways to install, compared: the install script, the Docker image, Docker Compose, NAS and server panels, release archives and building from source."
 ---
 
 ImgYoung is a single pure-Go binary with the admin console's front end compiled in. It needs no database server, cache or other process at runtime.
 
-All five methods install the same program. They differ only in how you get it and what supervises it.
+All six methods install the same program. They differ only in how you get it and what supervises it.
 
 ## Comparison
 
@@ -14,6 +14,7 @@ All five methods install the same program. They differ only in how you get it an
 | [Install script](./script.mdx) | Running directly on a Linux or macOS host; on Linux, optionally under systemd | To install into `/usr/local/bin` or with `--service`; not for `~/.local/bin` | Run the same command again | `/var/lib/imgyoung` with `--service`; otherwise `data/` under the directory it is started from |
 | [Docker image](./docker.mdx) | Hosts that already run Docker | Depends on how Docker permissions are set up on the host | Pull the new image and recreate the container | The volume mounted at `/data` in the container |
 | [Docker Compose](./compose.mdx) | Keeping the deployment in a file, or running it alongside a reverse proxy | Same as above | `docker compose pull`, then `docker compose up -d` | The `imgyoung-data` volume, prefixed with the Compose project name |
+| [NAS and server panels](./nas-panel.mdx) | Systems with a graphical interface such as Synology, 1Panel, BT Panel, CasaOS, ZimaOS and Unraid | Operated through the panel UI (set container uid/gid to match the host folder owner) | Pull the new image and recreate the container in the panel | The shared folder or named volume mapped to `/data` in the container |
 | [Release archive](./binary.mdx) | Windows; hosts where running the script is inconvenient; full manual control | No | Download the new archive, replace the binary, restart | `data/` under the directory it is started from, or `IMGYOUNG_DATA_DIR` |
 | [Build from source](./source.mdx) | Developers who change the code or build it themselves | No | Pull the new code and rebuild | Same as the release archive |
 

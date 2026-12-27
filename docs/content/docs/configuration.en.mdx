@@ -5,7 +5,7 @@ description: Every bootstrap setting (environment variable) and runtime setting 
 
 ## Two kinds of settings
 
-ImgYoung has two kinds of settings and no configuration file. The only command-line flag is `-version`, which prints the version, commit and build time, then exits; `-h` prints the usage and exits.
+ImgYoung has two kinds of settings and no configuration file. Command-line flags are `-version` (prints the version, commit and build time, then exits) and `-healthcheck` (requests `/healthz` on the local listen address and returns the probe result via exit code, for container health checks); `-h` prints the usage and exits.
 
 | | Bootstrap settings | Runtime settings |
 |---|---|---|
@@ -177,7 +177,7 @@ Runtime settings are edited under **Settings** in the admin console, which only 
 - **`ttl_renew_on_access`**: after a public access (GET) to a time-limited image, access records are flushed to the database in batches. If the image has not expired when the flush happens, its expiry moves to the flush time plus its lifetime; an image already expired at flush time is not renewed. An image past its expiry is unreachable right away.
 - **`cold_cleanup_days`**: images without public access for this many days go to **Cleanup** and wait for a manual decision; nothing is deleted automatically.
 - **`delete_grace_minutes`**: the deletion time is fixed when a stored image's reference count reaches zero, using the value at that moment; later changes do not affect deletions already scheduled. `0` deletes on the next cleanup sweep.
-- **`cleanup_sweep_seconds`**: each sweep handles expiry, physical deletion, cold-image marking, and reclaiming expired idempotency keys and audit log entries.
+- **`cleanup_sweep_seconds`**: each sweep handles expiry, physical deletion, cold-image marking, and reclaiming expired idempotency keys, unreferenced orphan tags and old audit log entries.
 - **`activity_flush_seconds`**: the batch covers access counts, last-access times and variant cache access times.
 - **`idempotency_key_ttl_hours`**: keys older than this are reclaimed.
 
@@ -305,7 +305,8 @@ The master key is 32 random bytes. It is used to:
 
 - encrypt channel configurations (including each channel's credentials) and the Cloudflare API token before they are stored;
 - derive the crypt password and salt of every encrypted channel;
-- derive the S3-compatible API secret of every upload token. The secret is never stored and is recomputed when needed.
+- derive the S3-compatible API secret of every upload token (the secret is never stored and is recomputed when needed);
+- derive the signing key for signed links of private images.
 
 Upload tokens and login passwords are stored as hashes and do not depend on the master key.
 
@@ -387,7 +388,8 @@ Actually losing the master key is irreversible: the database can no longer be st
 - channel configurations, including each channel's credentials, cannot be decrypted;
 - data on encrypted channels, including metadata snapshots stored there, can never be decrypted;
 - the Cloudflare API token cannot be decrypted;
-- the S3 secret of every upload token can no longer be computed.
+- the S3 secret of every upload token can no longer be computed;
+- the signing key for private-image signed links changes with it (changing the master key invalidates every unexpired signed link already issued).
 
 <Callout type="error" title="Back up master.key first">
 Metadata snapshots, the export and the images in your channels cannot bring back a lost master key. For disaster recovery, the new machine must have the same master key in place before its first start; after restoring another instance's snapshot, switch to that instance's master key, or the fingerprint does not match and startup is refused. See [Backup & restore](./operations/backup.mdx).

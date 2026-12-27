@@ -22,16 +22,16 @@ ImgYoung is designed to keep image links working for the long run:
 
 | Capability | What it does |
 |---|---|
-| Multi-channel failover | The healthy channel with the highest priority is the primary channel. Periodic health checks switch away from a failing channel automatically; replicas are filled in asynchronously and replication progress is visible in the console. See [Storage channels](./channels/index.mdx) |
+| Multi-channel failover | The healthy channel with the highest priority is the primary channel. Periodic health checks switch away from a failing channel automatically; replicas are filled in asynchronously, with zero-downtime channel migration and backfill bandwidth throttling. See [Storage channels](./channels/index.mdx) and [Migrating a storage channel](./operations/migrate-channel.mdx) |
 | Channel encryption | Built on rclone crypt: both content and file names are encrypted, so the storage provider only sees ciphertext. With the master key you can decrypt the data yourself using stock rclone. See [Channel encryption](./channels/encryption.mdx) |
-| Automatic metadata backups | By default a snapshot is taken every hour and written to every healthy channel, each keeping its own latest 24. The console can back up, download and restore on demand. See [Backup and restore](./operations/backup.mdx) |
+| Automatic metadata backups | By default a snapshot is taken every hour and written to every healthy channel, each keeping its own latest 24. The console can back up, download and restore on demand, or recover image records from channel objects. See [Backup and restore](./operations/backup.mdx) |
 | TTL lifecycle and cold-image review | Expiry is resolved as per-upload > per-user default > global default, and access-based renewal is on by default. Images with no public access for 90 days (default) land in the cleanup list, where an admin decides to delete or keep them; nothing is deleted automatically. See [Lifecycle](./guides/lifecycle.mdx) |
 | Background deduplication | Byte-identical images are merged into one physical file automatically; near-duplicates (by perceptual hash) go to a review list. Deduplication runs in the background and never slows down uploads. See [Admin console](./guides/admin.mdx) |
-| On-demand processing | Append `?w=400` to resize to a preset width; browsers that accept WebP get WebP automatically. Results are cached on local disk. See [Access and links](./guides/access.mdx) |
-| Multiple users and quotas | Admins create accounts; each user has their own images, upload tokens and storage quota, and regular users cannot see each other's data. See [Admin console](./guides/admin.mdx) |
-| Many ways to upload | Drag-and-drop or paste in the console, the HTTP upload API, fetch from URL, the S3 protocol (PicList's built-in AWS S3 uploader works as is; PicGo works once its S3 plugin is installed), and PicGo / PicList custom uploaders. See [Uploading](./guides/upload.mdx) and [Clients](./guides/clients.mdx) |
+| On-demand processing and metadata privacy | Uploads can strip metadata (`strip`) or generate internally consistent fake camera and city EXIF (`spoof`); append `?w=400` to resize to a preset width, and browsers that accept WebP get WebP automatically, cached on local disk. See [Access and links](./guides/access.mdx) |
+| Multiple users and quotas | Admins create accounts; each user has their own images, tags, upload tokens and storage quota, and regular users cannot see each other's data. See [Admin console](./guides/admin.mdx) |
+| Uploads and bulk import | Drag-and-drop or paste in the console, the HTTP upload API, fetch from URL, the S3 protocol (PicList's built-in AWS S3 uploader works as is; PicGo works once its S3 plugin is installed), and PicGo / PicList custom uploaders; scan sitemaps or Markdown to import in bulk and export an old-to-new link mapping. See [Uploading](./guides/upload.mdx), [Bulk import](./guides/import.mdx) and [Clients](./guides/clients.mdx) |
 
-There is also hotlink protection (a Referer allowlist), proxy or 302 redirect access modes, Cloudflare CDN cache purging, an audit log, alert webhooks and Prometheus metrics. The admin console comes in Simplified Chinese and English, and errors, failure reasons and alert descriptions from the server are shown in the interface language; API error responses carry stable error codes for scripts to branch on.
+There are also [private images](./guides/private.mdx) with time-limited signed links, hotlink protection (a Referer allowlist), proxy or 302 redirect access modes, Cloudflare CDN cache purging, an audit log, alert webhooks and Prometheus metrics. The admin console comes in Simplified Chinese and English, and errors, failure reasons and alert descriptions from the server are shown in the interface language; API error responses carry stable error codes for scripts to branch on.
 
 ## When it fits, and when it does not
 
@@ -58,7 +58,7 @@ If you are new, start with the quick start and get it running in Docker; for a l
     From nothing to the Markdown link of your first image in ten minutes.
   </Card>
   <Card title="Install" href="./install/index.mdx">
-    Install script, Docker, Docker Compose, release archives and building from source, compared.
+    Install script, Docker, Docker Compose, NAS and server panels, release archives and building from source, compared.
   </Card>
   <Card title="Storage channels" href="./channels/index.mdx">
     Add object storage and cloud drive channels; set priority, encryption and direct links.

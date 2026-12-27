@@ -69,8 +69,8 @@ How accesses and the traffic estimate are counted is described in [Accessing ima
 A grid of images. Administrators see the whole site (**All images**); regular users see only their own (**My images**).
 
 - **Search** by short ID or file name.
-- **Filter** by **Tag**, **Upload token**, **Uploaded** time and **Exempt only**; administrators can also filter by **Owner**.
-- **Select** lets you pick images and edit their **Tags** in bulk or **Delete selected**, at most 100 at a time. If some deletions fail, the result shows how many were deleted and how many failed, with the reason for the first failure (for example, the image was already deleted elsewhere).
+- **Filter** and sort: filter by **Privacy** (All / Public / Private), **Tag**, **Upload token**, **Uploaded** time and **Exempt only** (administrators can also filter by **Owner**); sort by upload time (newest first by default), file size, access count or expiry time (soonest to expire first, permanent images last).
+- **Select** and bulk actions: tick images across pages (up to 100 per batch, with Shift-click range selection on the current page) to copy links in bulk, edit **Tags** (add or remove), update attributes in bulk (lifetime, private switch, plus cleanup exemption for administrators) or **Delete selected**. If some updates or deletions fail, the result shows how many succeeded and how many failed, with the reason for the first failure (for example, an image has already expired or was deleted elsewhere).
 - **Upload** uploads straight from the console; see [Uploading](./upload.mdx#uploading-in-the-admin-console).
 
 Clicking an image opens its details:
@@ -85,7 +85,7 @@ Lifetimes and cleanup exemptions are explained in [Lifecycle and deduplication](
 **Tags** help you sort images:
 
 - Type a tag in **Tags** of the details drawer and press Enter to add it; click the × on a tag to remove it. An image can have at most 20 tags, each 1 to 32 characters with no control characters, and tags are case-sensitive.
-- Pick a tag in **Filter** to see only the images that have it; administrators match the tag name across every user's images.
+- Pick a tag in **Filter** to see only the images that have it. Regular users see their own tags in use; administrators see tags in use across all users when no **Owner** filter is selected (merged by name), or only the selected user's tags when filtering by user.
 - After selecting several images, click **Tags** to add or remove tags on all of them.
 - Tags belong to the image's owner: when an admin tags someone else's image, the tag is recorded under the owner. A tag that no image uses does not appear in the list.
 - When importing, fill in tags in the **Advanced options** of [bulk import](./import.mdx) and the whole batch gets them automatically.
@@ -109,7 +109,7 @@ When a job ends you can download a mapping from old links to new ones. For the f
 
 ### Storage channels
 
-Create, edit, probe and delete channels, and set their priority, encryption and 302 direct links. The **Replicas** column shows how many replicas on each channel are ready, pending and failed. Form fields and per-backend configuration are covered in [Storage channels](../channels/index.mdx); the points below matter when working in the console.
+Create, edit, probe and delete channels, and set their priority, encryption and 302 direct links. The **Replicas** column shows how many replicas on each channel are ready, pending and failed. Clicking any replica count or **Replica list** in a channel's row menu opens its **Replica list** drawer to inspect replicas by state and trigger **Retry failed replicas** (also available from the row menu); while any channel is backfilling (migrating) or draining, the page refreshes progress automatically. Form fields and per-backend configuration are covered in [Storage channels](../channels/index.mdx); the points below matter when working in the console.
 
 #### Configuration and authorization
 
@@ -198,7 +198,7 @@ Recorded actions:
 | Channels | Create channel, Edit channel, Delete channel, Export channel rclone config, Retry failed replicas |
 | Tokens | Issue token, Revoke token, Rotate token, Delete token |
 | Users | Create user, Update user (including password changes and resets), Delete user |
-| Images | Update image (lifetime, cleanup exemption), Delete image (including S3 DeleteObject) |
+| Images | Update image (lifetime, private switch, cleanup exemption), Update or bulk-update tags (`image.tags`), Issue private image signed link (`image.signed_url`), Delete image (including S3 DeleteObject), Recover image records (`image.recover`) |
 | Imports | Create import, Cancel import, Delete import |
 | Reviews | Merge duplicates, Dismiss duplicates |
 | Settings | Update settings, Add referer allowlist entry, Remove referer allowlist entry |
@@ -214,7 +214,7 @@ A built-in quick reference, visible to every user. Its curl, PicGo and S3 client
 
 Administrators only, with four tabs:
 
-- **Runtime settings**: every runtime setting, grouped into access & links, upload limits, lifecycle, on-demand processing, deduplication, reliability & channels, CDN cache purge, and alerts & audit. Click **Save changes** and they apply immediately without a restart. If any value is invalid, nothing is saved, and the message names the setting key and the rule it breaks. See [Configuration](../configuration.mdx).
+- **Runtime settings**: every runtime setting, grouped into nine sections — access & links, upload limits, lifecycle, on-demand processing, EXIF spoofing, deduplication, reliability & channels, CDN cache purge, and alerts & audit (where **EXIF spoofing** dynamically shows either the fixed camera and city or the candidate country range depending on the identity mode). Click **Save changes** and they apply immediately without a restart. If any value is invalid, nothing is saved, and the message names the setting key and the rule it breaks. See [Configuration](../configuration.mdx).
 - **Hotlink protection**: the Referer allowlist and the **Allow empty referer** switch; see [Accessing images](./access.mdx#hotlink-protection).
 - **Backups & export**: metadata snapshots are written to every healthy channel on the **Backup interval**, each channel keeping its own most recent copies. The snapshot table lists each snapshot with its size, time and **Stored on** (the channels holding it, in priority order), with **Back up now**, **Download** and **Restore**; **Export JSON** exports all metadata. For usage, working through a reverse proxy and error codes, see [Backup & restore](../operations/backup.mdx).
 - **Alert history**: every alert's open and resolve record. For the alert webhook, see [Monitoring](../operations/monitoring.mdx).
@@ -241,13 +241,15 @@ Accounts are created only by administrators on the **Users** page; there is no s
 |---|---|---|
 | Upload (token, console, S3) | Yes | Yes |
 | View and delete images | Whole site | Own only |
-| Change image lifetimes | Whole site | Own only |
+| Change image lifetimes, private switch and issue signed links | Whole site | Own only |
+| View and edit image tags | Whole site (views all tags in use site-wide when no user is selected, or per user; tags added to another user's image belong to that image's owner) | Own only |
 | Set cleanup exemptions | Yes | No |
+| Bulk import | Create own jobs; view, cancel and delete any job site-wide (confirming and retrying are creator-only) | Own only |
 | Issue and rotate own tokens, view own tokens' S3 settings | Yes | Yes |
 | View, revoke and delete other users' tokens | Yes | No |
 | Storage channels, Users, Duplicates, Cleanup, Audit log, Settings | Yes | No |
 
-Regular users cannot see each other's images or tokens, and opening someone else's image details returns 404. Image links themselves are public: anyone with a link can load it.
+Regular users cannot see each other's images or tokens, and opening someone else's image details returns 404. Public image links can be loaded by anyone who knows the URL; once marked private, the public link returns 404 and only a time-limited link with a valid signature opens the image.
 
 There can be several administrators. The built-in administrator (user ID `default`) is protected: it cannot be disabled, demoted or deleted, though it can be renamed. No administrator can delete their own account.
 

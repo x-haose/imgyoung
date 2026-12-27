@@ -227,7 +227,7 @@ If startup fails saying the master key does not match the database, or that no m
 </Step>
 </Steps>
 
-After recovery, images that existed only on the local channel are gone with the old host. Images with replicas on other channels load as usual, and the replicas missing from the local channel are copied back from the other channels during the daily reconciliation.
+After recovery, images that existed only on the local channel are gone with the old host. Images with replicas on other channels load as usual, and the replicas missing from the local channel are copied back from the other channels through the throttled backfill queue (`replicate_limit_mbps`) during the daily reconciliation.
 
 ### Without fetching the snapshot file
 
@@ -250,7 +250,7 @@ Between adding the channel and restoring, do not click **Back up now** and do no
 | `users` | Users: ID, username, role, quota, default lifetime, disabled flag, usage and image count; no password hashes |
 | `channels` | Channels: ID, name, driver, priority, health, latest failure `failure`, encrypted flag, direct-link flag, creation time, replica counts by state; no configuration parameters or credentials |
 | `tokens` | Tokens: name, owner, plaintext prefix, scopes, revocation and issue times; no hashes |
-| `images` | Every image reference: short ID, stored image, owner and token, original file name, object key alias, lifetime, access statistics, cleanup flags |
+| `images` | Every image reference: short ID, stored image, owner and token, original file name, object key alias, lifetime, access statistics, cleanup flags, private flag (`private`) and tags (`tags`) |
 | `blobs` | Every stored image: SHA-256, perceptual hash, object key in the channels, MIME type, size, dimensions, reference count, deletion state |
 | `blob_channels` | Which channel holds each replica, its state and attempt count, and the category `last_error_reason` and original error `last_error` of its latest failure |
 
@@ -264,7 +264,7 @@ Every 24 hours (first 24 hours after service start), each healthy channel is rec
 |---|---|
 | **Orphans**: objects ImgYoung wrote that have no replica record on this channel in the metadata database, in any state | Deleted once written more than 48 hours ago, so pay-per-use channels do not bill you for them |
 | **Foreign objects**: objects ImgYoung did not write | Counted, never deleted |
-| **Missing replicas**: replicas the metadata database records as completed but that are missing from the channel | Reset to pending and copied again from another channel |
+| **Missing replicas**: replicas the metadata database records as completed but that are missing from the channel | Reset to pending and queued in the throttled backfill queue (`replicate_limit_mbps`) to be copied again from another channel |
 | **Probe leftovers**: temporary `.imgyoung-probe-*` objects left by health checks | Deleted once written more than 48 hours ago, regardless of the binding time |
 
 Apart from probe leftovers, an object counts as written by ImgYoung only if both hold: its key has the format `<short ID>_<first 8 hex digits of SHA-256>`, and it was written no earlier than the channel's **binding time**. The binding time is when the channel started using its current storage location, and it changes as follows:

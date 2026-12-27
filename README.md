@@ -49,13 +49,13 @@
 
 ## 功能
 
-- **上传**：后台拖拽与粘贴、HTTP 接口、URL 转存、S3 兼容接口，PicGo、PicList、ShareX 可以直接接入，Typora 经 PicGo 接入；上传接口支持幂等键，客户端重试不会产生重复的图。
+- **上传**：后台拖拽与粘贴、HTTP 接口、URL 转存、S3 兼容接口，PicGo、PicList、ShareX 可以直接接入，Typora 经 PicGo 接入；支持上传时直接附带标签、设为私有图片并返回有时效的签名链接；支持元数据剥离（`strip`）、EXIF 伪装（`spoof`）及像素、单边与宽高比限制；上传接口支持幂等键，客户端重试不会产生重复的图。
 - **导入**：给一份图片地址清单、Markdown 或 HTML 文本，或只给一个站点地图，服务端扫描出其中的图片，按域名确认后批量转存，并导出新旧链接对照表。
-- **访问**：短链接 `/i/<id>` 可以交给 CDN 按一年缓存；`?w=` 按预设宽度缩放，浏览器支持时自动输出 WebP；Referer 白名单防盗链；也可以把访问 302 到渠道自己的公开地址，节省本机流量。
-- **存储**：常用对象存储与网盘都有现成模板，其他 rclone 后端直接填参数；优先级决定主备；定时健康探测，故障渠道自动降级，恢复后自动启用；可以要求每次上传同步写够 N 份。
-- **管理**：多用户与存储配额；具名上传 Token，可设有效期、轮转、吊销；审计日志、告警与 Webhook、Prometheus 指标；中英双语，亮色与暗色主题。
+- **访问**：公开图短链接 `/i/<id>` 带一年 `immutable` 缓存，可交给 CDN 长期缓存，私有图片凭有效签名经服务端代理访问（不缓存、不直链）；`?w=` 按预设宽度缩放，浏览器支持时自动输出 WebP；Referer 白名单防盗链；公开原图也可以 302 到渠道自己的公开地址，节省本机流量。
+- **存储**：常用对象存储与网盘都有现成模板，其他 rclone 后端直接填参数；优先级决定主备，定时健康探测，故障渠道自动降级、恢复后自动启用，可以要求每次上传同步写够 N 份；支持无停机渠道迁移、查看渠道副本清单与重试失败副本，后台补齐支持带宽限速。
+- **管理**：多用户与存储配额；图片标签、跨页多选与批量操作（批量复制链接、打标、改属性、删除）；具名上传 Token，可设有效期、轮转、吊销；审计日志、告警与 Webhook、Prometheus 指标；中英双语，亮色与暗色主题。
 - **生命周期**：图片有效期与访问续期；长期没人访问的图进入待清理列表；字节完全相同的图自动合并，外观相似的图由管理员裁决。
-- **部署**：单个二进制，纯 Go，内置 SQLite，不依赖外部数据库或缓存；支持 Docker、Docker Compose、一行安装脚本与 systemd；Linux、macOS、Windows，amd64 与 arm64。
+- **部署**：单个二进制，纯 Go，内置 SQLite，不依赖外部数据库或缓存；支持 Docker、Docker Compose、NAS 与服务器面板、一行安装脚本与 systemd；Linux、macOS、Windows，amd64 与 arm64。
 
 ## 截图
 
@@ -126,7 +126,7 @@ curl -fsSL https://raw.githubusercontent.com/x-haose/imgyoung/main/install.sh | 
 
 ```bash
 curl -H "Authorization: Bearer <Token>" -F "file=@photo.png" http://localhost:8721/api/upload
-# {"id":"R0RjUyP1UW","url":"http://localhost:8721/i/R0RjUyP1UW"}
+# {"id":"R0RjUyP1UW","url":"http://localhost:8721/i/R0RjUyP1UW","private":false}
 ```
 
 > [!NOTE]
@@ -144,11 +144,11 @@ curl -H "Authorization: Bearer <Token>" -F "file=@photo.png" http://localhost:87
 
 | 章节 | 内容 |
 | --- | --- |
-| [安装](https://imgyoung.x-haose.com/zh/docs/install) | 一行脚本、Docker、Docker Compose、发布包、源码构建 |
-| [使用指南](https://imgyoung.x-haose.com/zh/docs/guides/upload) | 上传、上传客户端、访问图片、生命周期与查重、管理后台 |
+| [安装](https://imgyoung.x-haose.com/zh/docs/install) | 一行脚本、Docker、Docker Compose、NAS 与服务器面板、发布包、源码构建 |
+| [使用指南](https://imgyoung.x-haose.com/zh/docs/guides/upload) | 上传、批量导入、上传客户端、访问图片、私有图片、生命周期与查重、管理后台 |
 | [存储渠道](https://imgyoung.x-haose.com/zh/docs/channels) | 渠道与容灾、对象存储与 WebDAV、网盘与 OAuth、渠道存储加密 |
 | [配置](https://imgyoung.x-haose.com/zh/docs/configuration) | 环境变量与后台运营配置 |
-| [运维](https://imgyoung.x-haose.com/zh/docs/operations/reverse-proxy) | 反向代理与 HTTPS、CDN、备份与恢复、升级、忘记密码、监控与告警 |
+| [运维](https://imgyoung.x-haose.com/zh/docs/operations/reverse-proxy) | 反向代理与 HTTPS、CDN、备份与恢复、迁移存储渠道、升级、忘记密码、监控与告警 |
 | [架构](https://imgyoung.x-haose.com/zh/docs/architecture) | 设计取舍与技术选型 |
 | [接口参考](https://imgyoung.x-haose.com/zh/docs/api) | 由 [api/openapi.yaml](./api/openapi.yaml) 生成 |
 

@@ -9,10 +9,10 @@ ImgYoung 按单实例设计：一个进程，一个数据目录。
 
 - **元数据库**：数据目录下的一个 SQLite 文件 `imgyoung.db`，WAL 模式。写操作经单个连接排队执行，读操作使用连接池。驱动是纯 Go 的 `modernc.org/sqlite`。
 - **任务队列**：异步任务由 River 执行。River 的任务表与 ImgYoung 自己的表在同一个 SQLite 文件里，不需要单独的队列服务。
-- **进程内状态**：上传并发上限、按用户的上传频控、登录限速和访问活跃度的聚合都在进程内存里，衍生图缓存在本地磁盘上。不使用 Redis。
+- **进程内状态**：上传并发上限、按用户的上传频控、登录限速、访问活跃度的聚合、运营配置与防盗链白名单的热快照、渠道写入租约与网盘 OAuth 授权会话都在进程内存里，衍生图缓存在本地磁盘上。不使用 Redis。
 - **单个静态二进制**：全程以 `CGO_ENABLED=0` 构建，管理后台的前端产物与 OpenAPI 文档都编译进二进制。
 
-因此，多个进程不能共用同一个数据目录，ImgYoung 也不支持水平扩展。ImgYoung 只实现了 SQLite；要部署多个实例，需要换用 PostgreSQL（River 也支持 PostgreSQL），并把上面这些进程内状态移到进程外。
+因此，多个进程不能共用同一个数据目录，ImgYoung 也不支持水平扩展。数据库层只维护 SQLite 单一实现（结合每小时多渠道自动快照与从渠道对象找回记录，已覆盖单机容灾需求）；若要多实例水平扩展，除换用外部数据库（如 River 同样支持的 PostgreSQL）外，还需外置限流、活跃度聚合、配置与防盗链热快照、渠道写入租约和 OAuth 会话等进程内协调状态。
 
 ## 分层与依赖方向 [#layers]
 
@@ -25,8 +25,8 @@ http ──→ core ──→ infra
 | 层 | 目录 | 职责 |
 |---|---|---|
 | store | `store/` | 公开的存储引擎：`driver` 接口、`rclone` 实现、`failover` 容灾原语。见[作为 Go 库使用](./library/index.mdx) |
-| infra | `internal/infra/` | 基础设施与出站适配：`config`（引导配置与运营配置）、`db`（schema、查询、迁移、sqlc 生成代码）、`secret`（主密钥与加密）、`errcode`（错误码与中文文案目录）、`id`（短 ID）、`imaging`（图像处理）、`cdn`、`urlfetch`（URL 转存的抓取）、`observability`（指标）、`version` |
-| core | `internal/core/` | 业务核心：`channel`（渠道与健康探测）、`replication`（补齐、对账、排空、CDN 缓存清理）、`upload`、`variants`（按需处理）、`dedup`、`lifecycle`、`reliability`（备份与恢复）、`auth`、`audit`、`referer`、`usage`、`alert` |
+| infra | `internal/infra/` | 基础设施与出站适配：`config`（引导配置与运营配置）、`db`（schema、查询、迁移、sqlc 生成代码）、`secret`（主密钥与加密）、`signedurl`（私有图签名链接签发与验签）、`errcode`（错误码与中文文案目录）、`id`（短 ID 与对象键）、`imaging`（图像处理、格式嗅探与元数据净化/伪装）、`imgrefs`（网页、站点地图与 Markdown 图片引用提取）、`cdn`、`urlfetch`（URL 转存与导入抓取）、`observability`（指标）、`version` |
+| core | `internal/core/` | 业务核心：`channel`（渠道与健康探测）、`replication`（补齐、对账、排空、CDN 缓存清理）、`upload`、`importer`（批量导入）、`variants`（按需处理）、`dedup`、`lifecycle`、`tags`（图片标签）、`reliability`（备份与恢复）、`recovery`（按渠道对象找回图片记录）、`auth`、`audit`、`referer`、`usage`、`alert` |
 | http | `internal/http/` | HTTP 入站：`publicapi`（上传与图片访问）、`s3api`（S3 兼容接口）、`adminapi`（管理后台）、`middleware`、`httpx`、`router` |
 | 装配根 | `cmd/imgyoung/` | `build.go` 按「基础设施 → 业务服务 → HTTP」的顺序手工构造对象图，`serve.go` 用 oklog/run 编排启停，`loops.go` 放周期循环 |
 
@@ -56,7 +56,7 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 ```
 
 - **`blobs`**：一份实际存储的字节。每次上传都新建一个 blob；后台查重把字节完全相同的 blob 合并后，一个 blob 可以被多条引用指向。blob 记录净化后字节的 `sha256`、感知哈希 `phash`、渠道内对象键 `storage_key`（形如 `<短 ID>_<SHA-256 前 8 位>`）、MIME、大小、尺寸、引用计数 `ref_count` 与待删标记。
-- **`images`**：一次上传产生的引用，主键就是对外的 10 位短 ID。归属用户、来源 Token、S3 对象键别名、到期时刻、访问活跃度、冷图标签与清理豁免都记在引用上，不记在 blob 上。
+- **`images`**：一次上传产生的引用，主键就是对外的 10 位短 ID。归属用户、来源 Token、S3 对象键别名、到期时刻、访问活跃度、冷图标签、清理豁免，以及私有标记 `private` 与签名代次 `sign_epoch` 都记在引用上，不记在 blob 上。
 - **`blob_channels`**：一个 blob 在一个渠道上的副本，同时记录补齐状态 `pending → uploading → done / failed`，以及尝试次数、最近一次失败的归类与原始错误。
 
 分成两层后，查重合并只需把引用改指到保留的 blob；TTL、冷图与配额按引用计算；副本、补齐与物理删除按 blob 进行。
@@ -78,6 +78,8 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 | `settings` | 运营配置，单行宽表，每列的 DEFAULT 就是出厂值。见[配置](./configuration.mdx) |
 | `users`、`tokens`、`sessions` | 用户与配额；上传 Token（只存哈希）；后台会话（只存 session id 的哈希与绑定的 CSRF 令牌）|
 | `idempotency_keys` | 上传幂等键，按用户隔离 |
+| `tags`、`image_tags` | 用户的图片标签（同一用户内按名称唯一）与图片和标签的关联 |
+| `import_jobs`、`import_items`、`import_item_sources` | 批量导入任务、任务内的图片地址条目与每个地址在来源页面或文档中的引用 |
 | `dedup_candidates` | 相似重复的候选对，等待管理员裁决 |
 | `referer_whitelist`、`audit_log`、`alerts` | 防盗链白名单；管理操作审计；告警记录（类型、对象、中文描述与描述参数）|
 | `master_key_fingerprint` | 单行，由主密钥派生的指纹，不能反推出主密钥。全新实例首次启动时记下，之后每次启动据此核对主密钥，主密钥缺失或不符即拒绝启动。见[主密钥](./configuration.mdx#主密钥) |
@@ -128,7 +130,7 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 </Step>
 <Step>
 
-**落库**：在一个事务里写入 blob、引用、每个在役渠道（不在清理中的渠道）的副本记录与幂等键，写成功的副本为 `done`，其余为 `pending`；之后才释放写入租约。写入期间被标为清理中的渠道，副本记录照样写下，供排空据此删除对象，但不算有效副本。落库时在役渠道上的同步副本不足 `min_success` 份，上传失败，返回 503。
+**落库**：在一个事务里写入 blob、引用、挂上的标签、每个在役渠道（不在清理中的渠道）的副本记录与幂等键，写成功的副本为 `done`，其余为 `pending`；之后才释放写入租约。写入期间被标为清理中的渠道，副本记录照样写下，供排空据此删除对象，但不算有效副本。落库时在役渠道上的同步副本不足 `min_success` 份，上传失败，返回 503。
 
 </Step>
 <Step>
@@ -142,7 +144,7 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 
 - 单图上限 `max_upload_mb` 只约束图片本身。恰好等于上限可以上传，超出返回 413。
 - multipart 请求体整体不超过「单图上限 + 64 KiB」。
-- multipart 请求只读取 `file`、`exif_policy`、`ttl` 三个段。`exif_policy` 与 `ttl` 只从表单字段读取，不读 URL 查询参数，每个最多 1 KiB，超出返回 400。
+- multipart 请求只读取 `file` 及可选的 `exif_policy`、`ttl`、`private`、`signed_ttl`、`tags` 字段（`tags` 可重复传入多个同名字段）。这些可选短字段只从表单字段读取，不读 URL 查询参数，各自最多 1 KiB，超出返回 400。
 
 整个上传在内存中完成。峰值内存约为「并发数 × max（单图上限，像素预算对应的解码内存）」，调低这几项即可适配小内存机器。
 
@@ -158,7 +160,7 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 1. **防盗链**：中间件按 Referer 白名单放行，或返回 403。
 2. **查引用**：查不到返回 404。到期时刻已过的引用立即按不存在处理，不等清理任务回收，也不会因访问而续期。私有图片在这一步校验链接上的签名（后台预览图校验登录身份：属主或管理员），无效同样返回 404，不区分原因；通过后响应一律 `Cache-Control: private, no-store`，且不走 302 直链。
 3. **校验处理参数**：`w` 不在宽度档位，或显式的 `format` 不在允许的格式里，返回 400。这一步与原图格式无关：GIF 这类不做处理的原图，带档位外的参数同样返回 400，带合法参数时输出原图。
-4. **计访问**：只有对外入口的 GET 请求在内存中累计活跃度，按 `activity_flush_seconds` 批量落库。HEAD 请求、参数非法的请求与后台预览图都不计访问。
+4. **计访问**：只有对外入口的 GET 请求在内存中累计活跃度，按 `activity_flush_seconds` 批量落库；开启 `ttl_renew_on_access` 时，带有效期且落库时仍未到期的图片会顺延到期时刻。HEAD 请求、参数非法的请求与后台预览图都不计访问。
 5. **按需处理**：带 `w`、带与原图格式不同的显式 `format`，或未指定格式而浏览器接受 WebP、允许的格式里有 WebP 且原图不是 WebP 时，需要缩放或转格式。GIF 一律输出原图。命中衍生图缓存直接返回；未命中时在 `process_workers` 并发上限内处理并写入缓存，相同参数的并发请求合并为一次处理。处理繁忙或失败时输出原图，并带 `Cache-Control: no-store`。HEAD 请求同样会取得或生成衍生图，只是不返回正文。
 6. **输出原图**：候选渠道是健康、不在清理中、且该图副本为 `done` 的渠道，按优先级排序。访问模式为 `redirect`，且候选中有允许直链、未加密并配置了公开地址的渠道时，返回 302 跳到该渠道；重定向带 `Cache-Control: no-store`，因为目标随渠道健康与配置变化，不能被缓存。HEAD 请求只返回响应头，不读取渠道对象。其余情况用 `failover.Open` 代理读取，一个渠道读不到就立即换下一个。
 
@@ -169,16 +171,17 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 | `/i/{id}` | `public, max-age=31536000, immutable` | 短 ID 指向的原图不变（合并重复图是唯一例外），URL 即版本 |
 | `/o/{user_id}/{key}` | `public, no-cache` | 同键重传会让别名改指新图；允许缓存，但每次使用前要带 ETag 向源站确认，未变则返回 304 |
 
-两个入口的原图与衍生图都带强 ETag：原图为内容哈希，衍生图为哈希加处理参数。请求的 `If-None-Match` 与之相同时返回 304，304 带有 200 响应会带的 `ETag`、`Cache-Control` 与 `Vary`，缓存据此继续使用已存的副本。格式经 `Accept` 协商的响应带 `Vary: Accept`。处理繁忙或失败时输出的原图为 `no-store`，不返回 304。数据库查询失败时返回纯文本 500，可以重试。
+两个入口的原图与衍生图都带强 ETag：原图为内容哈希，衍生图覆盖内容哈希、目标宽度、目标格式与当前编码质量调参（修改画质配置后，条件请求立即协商出新图）。请求的 `If-None-Match` 与之相同时返回 304，304 带有 200 响应会带的 `ETag`、`Cache-Control` 与 `Vary`，缓存据此继续使用已存的副本。格式经 `Accept` 协商的响应带 `Vary: Accept`。处理繁忙或失败时输出的原图为 `no-store`，不返回 304。数据库查询失败时返回纯文本 500，可以重试。
 
 ## outbox 模式：副本状态以 `blob_channels` 为准 [#outbox]
 
 异步补齐由 River 执行，但 River 任务只是幂等的触发器。副本状态以 `blob_channels` 表为准：即使 River 的任务表丢失或损坏，也能从这张表完整重建队列。
 
+- **双队列隔离与限速**：River 运行两条独立队列。`default` 队列（最多 4 个并发 worker）处理上传后的实时补齐、对象删除（`delete_object`）、渠道排空（`drain_channel`）与 CDN 缓存清除（`cdn_purge`）；独立的 `backfill` 补课队列（最多 3 个并发 worker）处理新建渠道的存量补齐、启动与周期对账重新入队的补齐、每日对账 GC 发现的缺失副本重排及后台手动重试失败副本，且 `replicate_limit_mbps` 带宽上限只作用于 `backfill` 队列。大批补课不会占满 `default` 队列拖慢新上传的实时补齐与删除。
 - **补齐任务**：含义是「确保 blob X 在渠道 Y 上有副本」。worker 先读 `blob_channels`：已是 `done` 直接返回；开始复制前置为 `uploading`；失败退回 `pending`，由 River 重试；最后一次尝试仍失败置为 `failed`；成功置为 `done`。
-- **入队去重**：按（blob，渠道）去重，只对尚未结束的任务去重，同一副本不会在队列里出现两份。
-- **对账**：启动时执行一次，之后每 10 分钟一次。它为清理中的渠道补入排空任务，为每个渠道补写缺失的副本行，把健康渠道上 `failed` 的副本改回 `pending`，再按主键游标分页扫描全部 `pending` / `uploading` 副本并重新入队。扫描期间有副本变成 `done`，也不会让后面的页漏行。
-- **新建渠道**：为已有的每个 blob 写入一行 `pending` 副本，由同一套补齐与对账完成复制，不需要额外的回填逻辑。
+- **入队去重**：`replicate_blob`、`delete_object`、`drain_channel` 与 `cdn_purge` 均按任务参数去重，且只针对在途未结束的任务去重；同一目标不会在队列里重复排队，任务结束后需要再次补齐或清理时也能立即入队。
+- **对账**：启动时执行一次，之后每 10 分钟一次。它为清理中的渠道补入排空任务，为每个渠道补写缺失的副本行，把健康渠道上 `failed` 的副本改回 `pending`，再按主键游标分页扫描全部 `pending` / `uploading` 副本并重新排入 `backfill` 队列。扫描期间有副本变成 `done`，也不会让后面的页漏行。
+- **新建渠道**：为已有的每个 blob 写入一行 `pending` 副本，并排入 `backfill` 队列，由同一套补齐与对账完成复制，不需要额外的回填逻辑。
 - **进程被强制终止**：正在执行的任务停在运行状态。River 在它停留超过 16 分钟、且超过该任务自身的超时之后重新排程：排空任务（`drain_channel`）自身超时 1 小时，约 1 小时后才重新排程；其余任务在 16 分钟后。
 
 ### 写入租约 [#write-lease]
@@ -242,11 +245,12 @@ images(上传引用)──→ blobs(物理图)──→ blob_channels(各渠道�
 |---|---|---|
 | 健康探测 | `health_check_seconds`（默认 60 秒）| 先重试装载此前装载失败的渠道：各渠道并行，构造驱动最多 30 秒，不可达的后端到时即记为装载失败。再对各渠道并行做轻探测；不健康的渠道轻探测通过后，还要经深探测确认才恢复健康。见[多存储容灾](./library/failover.mdx) |
 | 告警评估 | 同健康探测 | 渠道不健康、补齐失败、渠道用量超阈值、排空失败、备份失败；可推送到 Webhook |
-| 生命周期清理 | `cleanup_sweep_seconds`（默认 60 秒）| 回收到期引用 → 物理删除过了宽限期的 blob → 冷图打标 → 回收过期幂等键 → 回收超期审计日志 |
-| 活跃度落库 | `activity_flush_seconds`（默认 60 秒）| 把公开访问时刻与计数批量写库；衍生图的最近访问时间按同一间隔落库 |
+| 生命周期清理 | `cleanup_sweep_seconds`（默认 60 秒）| 回收到期引用 → 物理删除过了宽限期的 blob → 冷图打标 → 回收过期幂等键 → 回收无引用的孤儿标签 → 回收超期审计日志 |
+| 活跃度落库 | `activity_flush_seconds`（默认 60 秒）| 把公开访问时刻与计数批量写库（开启访问续期时顺延未到期引用）；衍生图的最近访问时间按同一间隔落库 |
 | 查重 | `dedup_scan_seconds`（默认 300 秒）| 精确重复（SHA-256 相同）自动合并，再做 pHash 相似扫描，结果进入人工裁决队列 |
 | 用量上报 | `usage_report_seconds`（默认 300 秒）| 统计各渠道的存储用量并更新指标 |
 | 元数据库备份 | `backup_interval_hours`（默认 1 小时）| 用 `VACUUM INTO` 生成一份一致性快照，写到每个健康且不在清理中的渠道的 `_imgyoung/backup/`，各渠道各自保留 `backup_keep` 份。有渠道没写成，或快照都写成但有渠道清理旧快照失败，即本轮失败（`backup_failed` 告警），写成的渠道保留这份快照；被停机打断的一轮不算失败。启动时，任一健康渠道上没有备份间隔内的快照，就先备份一次。见[备份与恢复](./operations/backup.mdx) |
+| 批量导入调度 | 事件唤醒（串行）| 空闲时等待唤醒；有 `scanning` 或 `importing` 任务时按创建先后串行推进（单任务最多 4 路并发抓取扫描或并发转存），进程重启后按表内状态接着推进 |
 | 认证维护 | 1 分钟 / 1 小时（固定）| 批量写回 Token 最近使用时刻 / 回收过期会话 |
 | 补齐对账 | 10 分钟（固定）| 见 [outbox 模式](#outbox) |
 | 对账 GC | 24 小时（固定）| 列举每个健康渠道（不扫描清理中的渠道），与副本记录双向比对：回收无主对象，把缺失的副本改回 `pending` 重新补齐。规则见下 |
@@ -336,10 +340,10 @@ SQLite 是单个文件，没有外部依赖，一致性快照也只是一个文�
 
 ### 预期会替换的组件
 
-图像处理引擎与数据库是预期会被替换的两个组件。其余依赖不预留替换手段：Go 生态的薄库都贴近标准库的接口形状，需要替换时，改写是机械的工作。
+图像处理引擎与数据库是架构上收敛边界的两个组件。其余依赖不预留替换手段：Go 生态的薄库都贴近标准库的接口形状，需要替换时，改写是机械的工作。
 
-- **图像处理引擎**：按需处理的唯一入口是 `internal/infra/imaging` 的 `Processor.Process(src, params)`。处理器是纯 Go 实现：标准库解码 JPEG / PNG / GIF，WebP 编码用 gen2brain/webp，只输出 WebP、JPEG、PNG，GIF 只原样收发、不处理。不支持 AVIF、HEIF：它们使用率低，编码器（如 libaom）又重。需要更多格式或更快的处理时（例如基于 libvips 的实现），替换的是这个处理器。
-- **数据库**：表结构以声明式 SQL 为准，迁移由 Atlas 生成，查询代码由 sqlc 生成。换用 PostgreSQL 时，按目标方言重新生成查询代码与迁移，并换上 River 的 PostgreSQL 驱动。
+- **图像处理引擎**：图像处理收敛在 `internal/infra/imaging`：按需处理的唯一入口是 `Processor.Process(src, params)`，上传时的真实格式嗅探、尺寸头核对、感知哈希计算以及元数据净化与 EXIF 伪装也在同一层配合。当前为纯 Go 实现：标准库解码 JPEG / PNG / GIF，WebP 编码用 gen2brain/webp，只输出 WebP、JPEG、PNG，GIF 只原样收发、不处理。不支持 AVIF、HEIF：它们使用率低，编码器（如 libaom）又重。需要更多格式或更快的处理时（例如基于 libvips 的实现），替换收敛在这个包内。
+- **数据库**：数据库层只维护 SQLite 单一实现，结合每小时多渠道自动快照与按渠道对象找回记录已覆盖单机容灾需求。表结构以声明式 SQL 为准，迁移由 Atlas 生成，查询代码由 sqlc 生成。若要为多实例水平扩展换用外部数据库（如 PostgreSQL），除按目标方言重新生成查询代码与迁移、换上 River 对应的驱动外，还需外置单实例设计一节列出的进程内协调状态。
 
 两者都只有一个实现，没有预先定义接口类型。
 

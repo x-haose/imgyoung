@@ -26,7 +26,7 @@ Do not edit the old channel's bucket, prefix or endpoint instead. Editing never 
 </Step>
 <Step>
 
-**Watch progress**: the **Replicas** column shows the new channel's completion percentage and the ready, pending and failed counts. The percentage is ready divided by the sum of ready, pending and failed.
+**Watch progress**: the **Replicas** column shows the new channel's completion percentage and the ready, pending and failed counts (the percentage is ready divided by the sum of ready, pending and failed). While any channel has pending replicas or is draining, the page refreshes progress automatically.
 
 </Step>
 <Step>
@@ -36,7 +36,7 @@ Do not edit the old channel's bucket, prefix or endpoint instead. Editing never 
 </Step>
 <Step>
 
-**Handle failed replicas**: click the **failed** number in the **Replicas** column to open that channel's **Replica list** and see why each replica failed. After fixing the cause, click **Retry failed replicas** in the list; see [Handling failed replicas](#handling-failed-replicas).
+**Handle failed replicas**: click the **failed** count in the **Replicas** column or **Replica list** in the channel's row menu to open that channel's **Replica list** drawer and see why each replica failed. After fixing the cause, click **Retry failed replicas** in the drawer or the row menu; see [Handling failed replicas](#handling-failed-replicas).
 
 </Step>
 <Step>
@@ -53,7 +53,7 @@ Do not edit the old channel's bucket, prefix or endpoint instead. Editing never 
 
 ## Handling failed replicas
 
-On the **Storage channels** page, the **pending** and **failed** numbers in the **Replicas** column are links that open the channel's **Replica list**. It is sorted with the most recently changed first, and can show only pending, failed or ready replicas. Each row shows:
+On the **Storage channels** page, clicking any state count (ready, pending or failed) in the **Replicas** column, or **Replica list** in the channel's row menu, opens the channel's **Replica list** drawer. It is sorted with the most recently changed first, and can filter to all, pending, failed or ready replicas. Each row shows:
 
 | Column | Meaning |
 |---|---|
@@ -63,7 +63,7 @@ On the **Storage channels** page, the **pending** and **failed** numbers in the 
 | Attempts | Total replication attempts |
 | Failure | The classification and raw cause of the most recent failure, written like a channel's [failure reason](../channels/index.mdx#failure-reasons) |
 | Size, type | The file's size in bytes and its MIME type |
-| Updated | When the state last changed |
+| Last change | When the state last changed |
 
 What to check, in order:
 
@@ -75,7 +75,7 @@ Failed replicas are retried without this too: while a channel is healthy, the pe
 
 ## Limiting replication bandwidth
 
-Migrating an instance with many images can saturate your outbound bandwidth. `replicate_limit_mbps` under **Settings → Runtime settings → Reliability & channels** caps the total bandwidth that backfill writes to channels. Backfill means the replication of existing images to a new channel, plus the replication that reconciliation re-queues at startup and periodically. It runs in a separate backfill queue:
+Migrating an instance with many images can saturate your outbound bandwidth. `replicate_limit_mbps` under **Settings → Runtime settings → Reliability & channels** caps the total bandwidth that backfill writes to channels. Backfill covers replicating existing images to a new channel, replication re-queued by startup and periodic reconciliation, missing replicas re-queued by daily reconciliation, and manual **Retry failed replicas** runs. All of them execute in a separate backfill queue:
 
 - unit MB/s, all channels combined;
 - default `0`, no limit;

@@ -48,7 +48,8 @@ The cleanup sweep runs once when the process starts and then every `cleanup_swee
 2. physically deletes files whose grace period has passed, see [The delete flow](#delete-flow);
 3. tags cold images for cleanup, see [Cold images](#cold-images);
 4. reclaims upload idempotency keys past their retention period;
-5. reclaims old audit log entries if **Audit log retention** (`audit_retention_days`) is set. The default, 0, keeps them forever.
+5. reclaims orphan tags that are no longer referenced by any image;
+6. reclaims old audit log entries if **Audit log retention** (`audit_retention_days`) is set. The default, 0, keeps them forever.
 
 Images that expire while the service is down are deleted in the sweeps after it restarts.
 

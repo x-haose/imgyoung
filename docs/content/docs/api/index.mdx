@@ -97,7 +97,7 @@ curl -b jar.txt -X POST -H 'X-CSRF-Token: <csrf_token>' \
 错误码约有 100 个，完整列表是接口契约里的 `ErrorCode` 枚举。在本节任一接口的错误响应里展开 `Error` 结构即可看到，也可以在 `/api/openapi.yaml` 里查。管理后台按 `code` 与 `params` 用当前界面语言渲染文案，所以英文界面不会出现中文报错。
 
 - 运营配置校验失败时，错误码按失败种类细分：`setting_unknown`、`setting_type`、`setting_positive`、`setting_non_negative`、`setting_too_large`、`setting_range`、`setting_option`、`setting_url`、`setting_site_root`、`setting_empty`。`params.key` 是出错的配置键。
-- 批量删除图片的结果里，`failed` 的每一项都是同样的 `code` / `error` / `params`，另带图片 `id`。网盘授权结果（`GET /api/admin/channel-oauth/result`）失败时同样带这三个字段。
+- 批量修改或删除图片的结果里，`failed` 的每一项都是同样的 `code` / `error` / `params`，另带图片 `id`。网盘授权结果（`GET /api/admin/channel-oauth/result`）失败时同样带这三个字段。
 
 ### 图片访问入口的错误
 
@@ -140,7 +140,7 @@ curl -b jar.txt -X POST -H 'X-CSRF-Token: <csrf_token>' \
 - **时间范围**：图片列表与审计日志支持 `since`（含）与 `until`（不含），格式同上。
 - **ID**：图片为 10 位短 ID 字符串；用户 ID 为字符串，内置管理员为 `default`；Token、渠道、疑似重复候选等记录为整数；备份快照以文件名标识。
 - **幂等上传**：上传请求可带 `Idempotency-Key` 头。在保留期内，同一用户用同一个键重试，返回同一张图。保留期由运营配置 `idempotency_key_ttl_hours` 决定，默认 24 小时。键按用户隔离。
-- **请求体**：JSON 接口使用 `application/json`。文件上传使用 `multipart/form-data`，文件字段名为 `file`；可选的 `exif_policy` 与 `ttl` 只从表单字段读取（不读 URL 查询参数），每个最多 1 KiB。
+- **请求体**：JSON 接口使用 `application/json`。文件上传使用 `multipart/form-data`，文件字段名为 `file`；可选的 `exif_policy`、`ttl`、`private`、`signed_ttl` 与 `tags` 只从表单字段读取（不读 URL 查询参数），单个字段值最多 1 KiB。
 - **服务地址**：接口与站点同源，路径前缀即上文所列，没有版本号段。
 
 ## 分组

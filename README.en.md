@@ -49,13 +49,13 @@ When an image host loses your files, every link to them in blog posts, docs and 
 
 ## Features
 
-- **Upload**: drag and drop or paste in the admin console, the HTTP API, URL import, and an S3-compatible API; PicGo, PicList and ShareX connect directly, and Typora connects through PicGo. The upload API accepts idempotency keys, so client retries never create duplicates.
+- **Upload**: drag and drop or paste in the admin console, the HTTP API, URL import, and an S3-compatible API; PicGo, PicList and ShareX connect directly, and Typora connects through PicGo. Uploads can attach tags on the way in, mark images private and return a time-limited signed link, strip metadata (`strip`) or spoof EXIF (`spoof`), and enforce pixel budget, side-length and aspect-ratio limits. The upload API accepts idempotency keys, so client retries never create duplicates.
 - **Import**: give it a list of image URLs, Markdown or HTML text, or just a sitemap; the server scans out the images, you confirm which hosts to import, and it transfers them in bulk and exports a mapping from old links to new ones.
-- **Serve**: short links `/i/<id>` can be cached by a CDN for a year; `?w=` resizes to preset widths and serves WebP to browsers that accept it; Referer allowlist against hotlinking; optionally 302 visitors to a channel's own public URL to save bandwidth.
-- **Storage**: ready-made templates for common object storage and cloud drives, raw parameters for any other rclone backend; priority decides primary and backups; scheduled health checks demote failing channels and bring them back once they recover; optionally require N synchronous copies per upload.
-- **Administration**: multiple users with storage quotas; named upload tokens with expiry, rotation and revocation; audit log, alerts and webhooks, Prometheus metrics; English and Simplified Chinese, light and dark themes.
+- **Serve**: public short links `/i/<id>` carry one-year `immutable` caching for CDNs, while private images are proxied by the server only with a valid signature (never cached, never redirected to a direct link); `?w=` resizes to preset widths and serves WebP to browsers that accept it; Referer allowlist against hotlinking; public originals can also 302 visitors to a channel's own public URL to save bandwidth.
+- **Storage**: ready-made templates for common object storage and cloud drives, raw parameters for any other rclone backend; priority decides primary and backups; scheduled health checks demote failing channels and bring them back once they recover, and you can require N synchronous copies per upload; zero-downtime channel migration, per-channel replica lists with failed-replica retry, and bandwidth throttling for background backfill.
+- **Administration**: multiple users with storage quotas; image tags, cross-page multi-select and bulk actions (copy links, edit tags, update attributes, delete); named upload tokens with expiry, rotation and revocation; audit log, alerts and webhooks, Prometheus metrics; English and Simplified Chinese, light and dark themes.
 - **Lifecycle**: per-image expiry with renew-on-access; images nobody has opened for a long time go to a cleanup queue; byte-identical images merge automatically, and look-alikes wait for an admin's decision.
-- **Deployment**: one pure-Go binary with embedded SQLite, no external database or cache; Docker, Docker Compose, a one-line install script, and systemd; Linux, macOS and Windows on amd64 and arm64.
+- **Deployment**: one pure-Go binary with embedded SQLite, no external database or cache; Docker, Docker Compose, NAS and server panels, a one-line install script, and systemd; Linux, macOS and Windows on amd64 and arm64.
 
 ## Screenshots
 
@@ -126,7 +126,7 @@ Then:
 
 ```bash
 curl -H "Authorization: Bearer <token>" -F "file=@photo.png" http://localhost:8721/api/upload
-# {"id":"R0RjUyP1UW","url":"http://localhost:8721/i/R0RjUyP1UW"}
+# {"id":"R0RjUyP1UW","url":"http://localhost:8721/i/R0RjUyP1UW","private":false}
 ```
 
 > [!NOTE]
@@ -144,11 +144,11 @@ The full documentation lives at <https://imgyoung.x-haose.com>:
 
 | Section | Covers |
 | --- | --- |
-| [Installation](https://imgyoung.x-haose.com/en/docs/install) | One-line script, Docker, Docker Compose, release archives, building from source |
-| [Guides](https://imgyoung.x-haose.com/en/docs/guides/upload) | Uploading, upload clients, accessing images, lifecycle and deduplication, the admin console |
+| [Installation](https://imgyoung.x-haose.com/en/docs/install) | One-line script, Docker, Docker Compose, NAS & server panels, release archives, building from source |
+| [Guides](https://imgyoung.x-haose.com/en/docs/guides/upload) | Uploading, bulk import, upload clients, accessing images, private images, lifecycle and deduplication, the admin console |
 | [Storage channels](https://imgyoung.x-haose.com/en/docs/channels) | Channels and failover, object storage and WebDAV, cloud drives and OAuth, channel encryption |
 | [Configuration](https://imgyoung.x-haose.com/en/docs/configuration) | Environment variables and runtime settings |
-| [Operations](https://imgyoung.x-haose.com/en/docs/operations/reverse-proxy) | Reverse proxy & HTTPS, CDN, backup & restore, upgrading, forgotten password, monitoring & alerts |
+| [Operations](https://imgyoung.x-haose.com/en/docs/operations/reverse-proxy) | Reverse proxy & HTTPS, CDN, backup & restore, migrating a storage channel, upgrading, forgotten password, monitoring & alerts |
 | [Architecture](https://imgyoung.x-haose.com/en/docs/architecture) | Design trade-offs and technology choices |
 | [API reference](https://imgyoung.x-haose.com/en/docs/api) | Generated from [api/openapi.yaml](./api/openapi.yaml) |
 
