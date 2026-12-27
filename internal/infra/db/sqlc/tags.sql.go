@@ -47,6 +47,55 @@ func (q *Queries) CountImageTags(ctx context.Context, imageID string) (int64, er
 	return count, err
 }
 
+const deleteOrphanTags = `-- name: DeleteOrphanTags :execrows
+DELETE FROM tags
+WHERE NOT EXISTS (SELECT 1 FROM image_tags it WHERE it.tag_id = tags.id)
+`
+
+func (q *Queries) DeleteOrphanTags(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOrphanTags)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const listAllTags = `-- name: ListAllTags :many
+SELECT t.name, COUNT(*) AS image_count
+FROM tags t
+JOIN image_tags it ON it.tag_id = t.id
+GROUP BY t.name
+ORDER BY t.name
+`
+
+type ListAllTagsRow struct {
+	Name       string
+	ImageCount int64
+}
+
+func (q *Queries) ListAllTags(ctx context.Context) ([]ListAllTagsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAllTags)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAllTagsRow
+	for rows.Next() {
+		var i ListAllTagsRow
+		if err := rows.Scan(&i.Name, &i.ImageCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listImageTagNames = `-- name: ListImageTagNames :many
 SELECT t.name
 FROM image_tags it

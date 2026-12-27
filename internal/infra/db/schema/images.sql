@@ -29,3 +29,12 @@ CREATE INDEX idx_images_token ON images (token_id);
 CREATE INDEX idx_images_expire ON images (expire_at);
 
 CREATE INDEX idx_images_access ON images (last_public_access_at);
+
+-- 后台全站图片列表按上传时间倒序分页。
+CREATE INDEX idx_images_created_at ON images (created_at DESC);
+
+-- 按归属用户过滤的图片列表按上传时间倒序分页。
+CREATE INDEX idx_images_user_created_at ON images (user_id, created_at DESC);
+
+-- 总览热门图片排行与列表按公开访问次数倒序分页。
+CREATE INDEX idx_images_access_count ON images (access_count DESC, id);

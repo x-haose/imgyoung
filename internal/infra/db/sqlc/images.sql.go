@@ -66,22 +66,24 @@ SELECT COUNT(*)
 FROM images i
 WHERE (?1 = '' OR i.user_id = ?1)
   AND (?2 = 0 OR i.token_id = ?2)
-  AND (?3 = '' OR i.id LIKE '%' || ?3 || '%' OR i.file_name LIKE '%' || ?3 || '%')
+  AND (?3 = '' OR like('%' || ?3 || '%', i.id, '\') != 0 OR like('%' || ?3 || '%', i.file_name, '\') != 0)
   AND (?4 = '' OR i.created_at >= ?4)
   AND (?5 = '' OR i.created_at < ?5)
   AND (?6 = 0 OR i.cleanup_exempt = 1)
-  AND (?7 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
-                            WHERE it.image_id = i.id AND tg.name = ?7))
+  AND (?7 < 0 OR i.private = ?7)
+  AND (?8 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = ?8))
 `
 
 type CountImagesAdminParams struct {
-	UserID  interface{}
-	TokenID interface{}
-	Search  interface{}
-	Since   interface{}
-	Until   interface{}
-	Exempt  interface{}
-	Tag     interface{}
+	UserID        interface{}
+	TokenID       interface{}
+	Search        interface{}
+	Since         interface{}
+	Until         interface{}
+	Exempt        interface{}
+	PrivateFilter interface{}
+	Tag           interface{}
 }
 
 func (q *Queries) CountImagesAdmin(ctx context.Context, arg CountImagesAdminParams) (int64, error) {
@@ -92,6 +94,7 @@ func (q *Queries) CountImagesAdmin(ctx context.Context, arg CountImagesAdminPara
 		arg.Since,
 		arg.Until,
 		arg.Exempt,
+		arg.PrivateFilter,
 		arg.Tag,
 	)
 	var count int64
@@ -432,26 +435,28 @@ JOIN users u ON u.id = i.user_id
 LEFT JOIN tokens t ON t.id = i.token_id
 WHERE (?1 = '' OR i.user_id = ?1)
   AND (?2 = 0 OR i.token_id = ?2)
-  AND (?3 = '' OR i.id LIKE '%' || ?3 || '%' OR i.file_name LIKE '%' || ?3 || '%')
+  AND (?3 = '' OR like('%' || ?3 || '%', i.id, '\') != 0 OR like('%' || ?3 || '%', i.file_name, '\') != 0)
   AND (?4 = '' OR i.created_at >= ?4)
   AND (?5 = '' OR i.created_at < ?5)
   AND (?6 = 0 OR i.cleanup_exempt = 1)
-  AND (?7 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
-                            WHERE it.image_id = i.id AND tg.name = ?7))
-ORDER BY i.created_at DESC
-LIMIT ?9 OFFSET ?8
+  AND (?7 < 0 OR i.private = ?7)
+  AND (?8 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = ?8))
+ORDER BY i.created_at DESC, i.id DESC
+LIMIT ?10 OFFSET ?9
 `
 
 type ListImagesAdminParams struct {
-	UserID     interface{}
-	TokenID    interface{}
-	Search     interface{}
-	Since      interface{}
-	Until      interface{}
-	Exempt     interface{}
-	Tag        interface{}
-	PageOffset int64
-	PageLimit  int64
+	UserID        interface{}
+	TokenID       interface{}
+	Search        interface{}
+	Since         interface{}
+	Until         interface{}
+	Exempt        interface{}
+	PrivateFilter interface{}
+	Tag           interface{}
+	PageOffset    int64
+	PageLimit     int64
 }
 
 type ListImagesAdminRow struct {
@@ -486,6 +491,7 @@ func (q *Queries) ListImagesAdmin(ctx context.Context, arg ListImagesAdminParams
 		arg.Since,
 		arg.Until,
 		arg.Exempt,
+		arg.PrivateFilter,
 		arg.Tag,
 		arg.PageOffset,
 		arg.PageLimit,
@@ -497,6 +503,369 @@ func (q *Queries) ListImagesAdmin(ctx context.Context, arg ListImagesAdminParams
 	var items []ListImagesAdminRow
 	for rows.Next() {
 		var i ListImagesAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.UserName,
+			&i.TokenID,
+			&i.TokenName,
+			&i.FileName,
+			&i.ExpireAt,
+			&i.TtlSeconds,
+			&i.LastPublicAccessAt,
+			&i.AccessCount,
+			&i.PendingCleanup,
+			&i.CleanupExempt,
+			&i.Private,
+			&i.CreatedAt,
+			&i.Tags,
+			&i.Mime,
+			&i.Size,
+			&i.Width,
+			&i.Height,
+			&i.Sha256,
+			&i.RefCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImagesAdminByAccess = `-- name: ListImagesAdminByAccess :many
+SELECT i.id, i.user_id, u.name AS user_name, i.token_id, t.name AS token_name, i.file_name,
+       i.expire_at, i.ttl_seconds, i.last_public_access_at, i.access_count,
+       i.pending_cleanup, i.cleanup_exempt, i.private, i.created_at,
+       CAST(COALESCE((SELECT json_group_array(n)
+                      FROM (SELECT tg.name AS n
+                            FROM image_tags it
+                            JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id
+                            ORDER BY tg.name)), '[]') AS TEXT) AS tags,
+       b.mime, b.size, b.width, b.height, b.sha256, b.ref_count
+FROM images i
+JOIN blobs b ON b.id = i.blob_id
+JOIN users u ON u.id = i.user_id
+LEFT JOIN tokens t ON t.id = i.token_id
+WHERE (?1 = '' OR i.user_id = ?1)
+  AND (?2 = 0 OR i.token_id = ?2)
+  AND (?3 = '' OR like('%' || ?3 || '%', i.id, '\') != 0 OR like('%' || ?3 || '%', i.file_name, '\') != 0)
+  AND (?4 = '' OR i.created_at >= ?4)
+  AND (?5 = '' OR i.created_at < ?5)
+  AND (?6 = 0 OR i.cleanup_exempt = 1)
+  AND (?7 < 0 OR i.private = ?7)
+  AND (?8 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = ?8))
+ORDER BY i.access_count DESC, i.id DESC
+LIMIT ?10 OFFSET ?9
+`
+
+type ListImagesAdminByAccessParams struct {
+	UserID        interface{}
+	TokenID       interface{}
+	Search        interface{}
+	Since         interface{}
+	Until         interface{}
+	Exempt        interface{}
+	PrivateFilter interface{}
+	Tag           interface{}
+	PageOffset    int64
+	PageLimit     int64
+}
+
+type ListImagesAdminByAccessRow struct {
+	ID                 string
+	UserID             string
+	UserName           string
+	TokenID            sql.NullInt64
+	TokenName          sql.NullString
+	FileName           string
+	ExpireAt           sql.NullString
+	TtlSeconds         sql.NullInt64
+	LastPublicAccessAt sql.NullString
+	AccessCount        int64
+	PendingCleanup     int64
+	CleanupExempt      int64
+	Private            int64
+	CreatedAt          string
+	Tags               string
+	Mime               string
+	Size               int64
+	Width              int64
+	Height             int64
+	Sha256             string
+	RefCount           int64
+}
+
+func (q *Queries) ListImagesAdminByAccess(ctx context.Context, arg ListImagesAdminByAccessParams) ([]ListImagesAdminByAccessRow, error) {
+	rows, err := q.db.QueryContext(ctx, listImagesAdminByAccess,
+		arg.UserID,
+		arg.TokenID,
+		arg.Search,
+		arg.Since,
+		arg.Until,
+		arg.Exempt,
+		arg.PrivateFilter,
+		arg.Tag,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListImagesAdminByAccessRow
+	for rows.Next() {
+		var i ListImagesAdminByAccessRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.UserName,
+			&i.TokenID,
+			&i.TokenName,
+			&i.FileName,
+			&i.ExpireAt,
+			&i.TtlSeconds,
+			&i.LastPublicAccessAt,
+			&i.AccessCount,
+			&i.PendingCleanup,
+			&i.CleanupExempt,
+			&i.Private,
+			&i.CreatedAt,
+			&i.Tags,
+			&i.Mime,
+			&i.Size,
+			&i.Width,
+			&i.Height,
+			&i.Sha256,
+			&i.RefCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImagesAdminByExpiry = `-- name: ListImagesAdminByExpiry :many
+SELECT i.id, i.user_id, u.name AS user_name, i.token_id, t.name AS token_name, i.file_name,
+       i.expire_at, i.ttl_seconds, i.last_public_access_at, i.access_count,
+       i.pending_cleanup, i.cleanup_exempt, i.private, i.created_at,
+       CAST(COALESCE((SELECT json_group_array(n)
+                      FROM (SELECT tg.name AS n
+                            FROM image_tags it
+                            JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id
+                            ORDER BY tg.name)), '[]') AS TEXT) AS tags,
+       b.mime, b.size, b.width, b.height, b.sha256, b.ref_count
+FROM images i
+JOIN blobs b ON b.id = i.blob_id
+JOIN users u ON u.id = i.user_id
+LEFT JOIN tokens t ON t.id = i.token_id
+WHERE (?1 = '' OR i.user_id = ?1)
+  AND (?2 = 0 OR i.token_id = ?2)
+  AND (?3 = '' OR like('%' || ?3 || '%', i.id, '\') != 0 OR like('%' || ?3 || '%', i.file_name, '\') != 0)
+  AND (?4 = '' OR i.created_at >= ?4)
+  AND (?5 = '' OR i.created_at < ?5)
+  AND (?6 = 0 OR i.cleanup_exempt = 1)
+  AND (?7 < 0 OR i.private = ?7)
+  AND (?8 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = ?8))
+ORDER BY i.expire_at IS NULL ASC, i.expire_at ASC, i.created_at DESC, i.id DESC
+LIMIT ?10 OFFSET ?9
+`
+
+type ListImagesAdminByExpiryParams struct {
+	UserID        interface{}
+	TokenID       interface{}
+	Search        interface{}
+	Since         interface{}
+	Until         interface{}
+	Exempt        interface{}
+	PrivateFilter interface{}
+	Tag           interface{}
+	PageOffset    int64
+	PageLimit     int64
+}
+
+type ListImagesAdminByExpiryRow struct {
+	ID                 string
+	UserID             string
+	UserName           string
+	TokenID            sql.NullInt64
+	TokenName          sql.NullString
+	FileName           string
+	ExpireAt           sql.NullString
+	TtlSeconds         sql.NullInt64
+	LastPublicAccessAt sql.NullString
+	AccessCount        int64
+	PendingCleanup     int64
+	CleanupExempt      int64
+	Private            int64
+	CreatedAt          string
+	Tags               string
+	Mime               string
+	Size               int64
+	Width              int64
+	Height             int64
+	Sha256             string
+	RefCount           int64
+}
+
+func (q *Queries) ListImagesAdminByExpiry(ctx context.Context, arg ListImagesAdminByExpiryParams) ([]ListImagesAdminByExpiryRow, error) {
+	rows, err := q.db.QueryContext(ctx, listImagesAdminByExpiry,
+		arg.UserID,
+		arg.TokenID,
+		arg.Search,
+		arg.Since,
+		arg.Until,
+		arg.Exempt,
+		arg.PrivateFilter,
+		arg.Tag,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListImagesAdminByExpiryRow
+	for rows.Next() {
+		var i ListImagesAdminByExpiryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.UserName,
+			&i.TokenID,
+			&i.TokenName,
+			&i.FileName,
+			&i.ExpireAt,
+			&i.TtlSeconds,
+			&i.LastPublicAccessAt,
+			&i.AccessCount,
+			&i.PendingCleanup,
+			&i.CleanupExempt,
+			&i.Private,
+			&i.CreatedAt,
+			&i.Tags,
+			&i.Mime,
+			&i.Size,
+			&i.Width,
+			&i.Height,
+			&i.Sha256,
+			&i.RefCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImagesAdminBySize = `-- name: ListImagesAdminBySize :many
+SELECT i.id, i.user_id, u.name AS user_name, i.token_id, t.name AS token_name, i.file_name,
+       i.expire_at, i.ttl_seconds, i.last_public_access_at, i.access_count,
+       i.pending_cleanup, i.cleanup_exempt, i.private, i.created_at,
+       CAST(COALESCE((SELECT json_group_array(n)
+                      FROM (SELECT tg.name AS n
+                            FROM image_tags it
+                            JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id
+                            ORDER BY tg.name)), '[]') AS TEXT) AS tags,
+       b.mime, b.size, b.width, b.height, b.sha256, b.ref_count
+FROM images i
+JOIN blobs b ON b.id = i.blob_id
+JOIN users u ON u.id = i.user_id
+LEFT JOIN tokens t ON t.id = i.token_id
+WHERE (?1 = '' OR i.user_id = ?1)
+  AND (?2 = 0 OR i.token_id = ?2)
+  AND (?3 = '' OR like('%' || ?3 || '%', i.id, '\') != 0 OR like('%' || ?3 || '%', i.file_name, '\') != 0)
+  AND (?4 = '' OR i.created_at >= ?4)
+  AND (?5 = '' OR i.created_at < ?5)
+  AND (?6 = 0 OR i.cleanup_exempt = 1)
+  AND (?7 < 0 OR i.private = ?7)
+  AND (?8 = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = ?8))
+ORDER BY b.size DESC, i.created_at DESC, i.id DESC
+LIMIT ?10 OFFSET ?9
+`
+
+type ListImagesAdminBySizeParams struct {
+	UserID        interface{}
+	TokenID       interface{}
+	Search        interface{}
+	Since         interface{}
+	Until         interface{}
+	Exempt        interface{}
+	PrivateFilter interface{}
+	Tag           interface{}
+	PageOffset    int64
+	PageLimit     int64
+}
+
+type ListImagesAdminBySizeRow struct {
+	ID                 string
+	UserID             string
+	UserName           string
+	TokenID            sql.NullInt64
+	TokenName          sql.NullString
+	FileName           string
+	ExpireAt           sql.NullString
+	TtlSeconds         sql.NullInt64
+	LastPublicAccessAt sql.NullString
+	AccessCount        int64
+	PendingCleanup     int64
+	CleanupExempt      int64
+	Private            int64
+	CreatedAt          string
+	Tags               string
+	Mime               string
+	Size               int64
+	Width              int64
+	Height             int64
+	Sha256             string
+	RefCount           int64
+}
+
+func (q *Queries) ListImagesAdminBySize(ctx context.Context, arg ListImagesAdminBySizeParams) ([]ListImagesAdminBySizeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listImagesAdminBySize,
+		arg.UserID,
+		arg.TokenID,
+		arg.Search,
+		arg.Since,
+		arg.Until,
+		arg.Exempt,
+		arg.PrivateFilter,
+		arg.Tag,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListImagesAdminBySizeRow
+	for rows.Next() {
+		var i ListImagesAdminBySizeRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,

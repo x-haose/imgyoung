@@ -135,7 +135,7 @@ func (h *Handlers) HandleImageList(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.cfg.Queries.ListImagesAdmin(r.Context(), sqlc.ListImagesAdminParams{
 		UserID: userFilter, TokenID: f.tokenID, Search: q.Get("search"),
-		Since: f.since, Until: f.until, Exempt: f.exempt, Tag: f.tag,
+		Since: f.since, Until: f.until, Exempt: f.exempt, PrivateFilter: -1, Tag: f.tag,
 		PageLimit: f.limit, PageOffset: f.offset,
 	})
 	if err != nil {
@@ -145,7 +145,7 @@ func (h *Handlers) HandleImageList(w http.ResponseWriter, r *http.Request) {
 	}
 	total, err := h.cfg.Queries.CountImagesAdmin(r.Context(), sqlc.CountImagesAdminParams{
 		UserID: userFilter, TokenID: f.tokenID, Search: q.Get("search"),
-		Since: f.since, Until: f.until, Exempt: f.exempt, Tag: f.tag,
+		Since: f.since, Until: f.until, Exempt: f.exempt, PrivateFilter: -1, Tag: f.tag,
 	})
 	if err != nil {
 		h.cfg.Logger.Error("统计图片总数失败", "err", err)

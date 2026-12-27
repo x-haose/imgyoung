@@ -70,13 +70,95 @@ JOIN users u ON u.id = i.user_id
 LEFT JOIN tokens t ON t.id = i.token_id
 WHERE (@user_id = '' OR i.user_id = @user_id)
   AND (@token_id = 0 OR i.token_id = @token_id)
-  AND (@search = '' OR i.id LIKE '%' || @search || '%' OR i.file_name LIKE '%' || @search || '%')
+  AND (@search = '' OR like('%' || @search || '%', i.id, '\') != 0 OR like('%' || @search || '%', i.file_name, '\') != 0)
   AND (@since = '' OR i.created_at >= @since)
   AND (@until = '' OR i.created_at < @until)
   AND (@exempt = 0 OR i.cleanup_exempt = 1)
+  AND (@private_filter < 0 OR i.private = @private_filter)
   AND (@tag = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
                             WHERE it.image_id = i.id AND tg.name = @tag))
-ORDER BY i.created_at DESC
+ORDER BY i.created_at DESC, i.id DESC
+LIMIT @page_limit OFFSET @page_offset;
+
+-- name: ListImagesAdminBySize :many
+SELECT i.id, i.user_id, u.name AS user_name, i.token_id, t.name AS token_name, i.file_name,
+       i.expire_at, i.ttl_seconds, i.last_public_access_at, i.access_count,
+       i.pending_cleanup, i.cleanup_exempt, i.private, i.created_at,
+       CAST(COALESCE((SELECT json_group_array(n)
+                      FROM (SELECT tg.name AS n
+                            FROM image_tags it
+                            JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id
+                            ORDER BY tg.name)), '[]') AS TEXT) AS tags,
+       b.mime, b.size, b.width, b.height, b.sha256, b.ref_count
+FROM images i
+JOIN blobs b ON b.id = i.blob_id
+JOIN users u ON u.id = i.user_id
+LEFT JOIN tokens t ON t.id = i.token_id
+WHERE (@user_id = '' OR i.user_id = @user_id)
+  AND (@token_id = 0 OR i.token_id = @token_id)
+  AND (@search = '' OR like('%' || @search || '%', i.id, '\') != 0 OR like('%' || @search || '%', i.file_name, '\') != 0)
+  AND (@since = '' OR i.created_at >= @since)
+  AND (@until = '' OR i.created_at < @until)
+  AND (@exempt = 0 OR i.cleanup_exempt = 1)
+  AND (@private_filter < 0 OR i.private = @private_filter)
+  AND (@tag = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = @tag))
+ORDER BY b.size DESC, i.created_at DESC, i.id DESC
+LIMIT @page_limit OFFSET @page_offset;
+
+-- name: ListImagesAdminByAccess :many
+SELECT i.id, i.user_id, u.name AS user_name, i.token_id, t.name AS token_name, i.file_name,
+       i.expire_at, i.ttl_seconds, i.last_public_access_at, i.access_count,
+       i.pending_cleanup, i.cleanup_exempt, i.private, i.created_at,
+       CAST(COALESCE((SELECT json_group_array(n)
+                      FROM (SELECT tg.name AS n
+                            FROM image_tags it
+                            JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id
+                            ORDER BY tg.name)), '[]') AS TEXT) AS tags,
+       b.mime, b.size, b.width, b.height, b.sha256, b.ref_count
+FROM images i
+JOIN blobs b ON b.id = i.blob_id
+JOIN users u ON u.id = i.user_id
+LEFT JOIN tokens t ON t.id = i.token_id
+WHERE (@user_id = '' OR i.user_id = @user_id)
+  AND (@token_id = 0 OR i.token_id = @token_id)
+  AND (@search = '' OR like('%' || @search || '%', i.id, '\') != 0 OR like('%' || @search || '%', i.file_name, '\') != 0)
+  AND (@since = '' OR i.created_at >= @since)
+  AND (@until = '' OR i.created_at < @until)
+  AND (@exempt = 0 OR i.cleanup_exempt = 1)
+  AND (@private_filter < 0 OR i.private = @private_filter)
+  AND (@tag = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = @tag))
+ORDER BY i.access_count DESC, i.id DESC
+LIMIT @page_limit OFFSET @page_offset;
+
+-- name: ListImagesAdminByExpiry :many
+SELECT i.id, i.user_id, u.name AS user_name, i.token_id, t.name AS token_name, i.file_name,
+       i.expire_at, i.ttl_seconds, i.last_public_access_at, i.access_count,
+       i.pending_cleanup, i.cleanup_exempt, i.private, i.created_at,
+       CAST(COALESCE((SELECT json_group_array(n)
+                      FROM (SELECT tg.name AS n
+                            FROM image_tags it
+                            JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id
+                            ORDER BY tg.name)), '[]') AS TEXT) AS tags,
+       b.mime, b.size, b.width, b.height, b.sha256, b.ref_count
+FROM images i
+JOIN blobs b ON b.id = i.blob_id
+JOIN users u ON u.id = i.user_id
+LEFT JOIN tokens t ON t.id = i.token_id
+WHERE (@user_id = '' OR i.user_id = @user_id)
+  AND (@token_id = 0 OR i.token_id = @token_id)
+  AND (@search = '' OR like('%' || @search || '%', i.id, '\') != 0 OR like('%' || @search || '%', i.file_name, '\') != 0)
+  AND (@since = '' OR i.created_at >= @since)
+  AND (@until = '' OR i.created_at < @until)
+  AND (@exempt = 0 OR i.cleanup_exempt = 1)
+  AND (@private_filter < 0 OR i.private = @private_filter)
+  AND (@tag = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
+                            WHERE it.image_id = i.id AND tg.name = @tag))
+ORDER BY i.expire_at IS NULL ASC, i.expire_at ASC, i.created_at DESC, i.id DESC
 LIMIT @page_limit OFFSET @page_offset;
 
 -- name: CountImagesAdmin :one
@@ -84,10 +166,11 @@ SELECT COUNT(*)
 FROM images i
 WHERE (@user_id = '' OR i.user_id = @user_id)
   AND (@token_id = 0 OR i.token_id = @token_id)
-  AND (@search = '' OR i.id LIKE '%' || @search || '%' OR i.file_name LIKE '%' || @search || '%')
+  AND (@search = '' OR like('%' || @search || '%', i.id, '\') != 0 OR like('%' || @search || '%', i.file_name, '\') != 0)
   AND (@since = '' OR i.created_at >= @since)
   AND (@until = '' OR i.created_at < @until)
   AND (@exempt = 0 OR i.cleanup_exempt = 1)
+  AND (@private_filter < 0 OR i.private = @private_filter)
   AND (@tag = '' OR EXISTS (SELECT 1 FROM image_tags it JOIN tags tg ON tg.id = it.tag_id
                             WHERE it.image_id = i.id AND tg.name = @tag));
 

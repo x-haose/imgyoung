@@ -42,3 +42,14 @@ JOIN image_tags it ON it.tag_id = t.id
 WHERE t.user_id = ?
 GROUP BY t.id
 ORDER BY t.name;
+
+-- name: ListAllTags :many
+SELECT t.name, COUNT(*) AS image_count
+FROM tags t
+JOIN image_tags it ON it.tag_id = t.id
+GROUP BY t.name
+ORDER BY t.name;
+
+-- name: DeleteOrphanTags :execrows
+DELETE FROM tags
+WHERE NOT EXISTS (SELECT 1 FROM image_tags it WHERE it.tag_id = tags.id);

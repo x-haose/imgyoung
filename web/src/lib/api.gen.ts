@@ -365,7 +365,7 @@ export interface paths {
         };
         /**
          * 图片列表
-         * @description 分页返回图片，可按 Token、时间、文件名关键词过滤，也可以只看已豁免冷图清理的图。普通用户只看得到自己的图；管理员看到全部，并可用 `user_id` 只看指定用户的。
+         * @description 分页返回图片，可按 Token、时间、标签、私有状态、文件名关键词过滤，也可以只看已豁免冷图清理的图，并支持按上传时间、文件大小、访问次数或到期时间排序。普通用户只看得到自己的图；管理员看到全部，并可用 `user_id` 只看指定用户的。
          */
         get: operations["listImages"];
         put?: never;
@@ -390,6 +390,26 @@ export interface paths {
          * @description 每张图按 `DELETE /api/admin/images/{id}` 的规则处理，某张失败不影响其余。普通用户删除他人的图按不存在处理。单次最多 100 个 ID。
          */
         post: operations["batchDeleteImages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/images/batch-patch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 批量修改图片属性
+         * @description 对每张图按 `PATCH /api/admin/images/{id}` 的规则修改有效期、私有开关或冷图清理豁免，某张失败（如不存在或已到期无法修改有效期）记入 `failed` 明细、不影响其余。`cleanup_exempt` 仅管理员可带，普通用户携带直接返回 403。普通用户修改他人的图按不存在处理。单次最多 100 个 ID。
+         */
+        post: operations["batchPatchImages"];
         delete?: never;
         options?: never;
         head?: never;
@@ -424,8 +444,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 我的标签
-         * @description 返回当前用户正在使用的标签及各自的图片数，按名称排序。没有图片使用的标签不会出现。
+         * 在用标签
+         * @description 返回正在使用的标签及各自的图片数，按名称排序；没有图片使用的标签不会出现。普通用户只返回自己的标签；管理员缺省返回全站所有用户正在使用的标签（同名合并计数），也可带 `user_id` 只看指定用户的标签。
          */
         get: operations["listTags"];
         put?: never;
@@ -450,7 +470,7 @@ export interface paths {
         put?: never;
         /**
          * 签发私有图的访问链接
-         * @description 为一张私有图签发带签名的访问链接。签名覆盖图片 ID 与到期时刻，链接到期后失效；可带 `?w=`、`?format=` 等处理参数。私有开关每变一次，此前签发的链接全部失效：要在到期前收回已发出的链接，把图片改回公开再设为私有即可（改回公开期间公开链接可访问）。公开图返回 409（`image_not_private`），普通用户操作他人的图返回 404。
+         * @description 为一张私有图签发带签名的访问链接。签名覆盖图片 ID、签名代次与到期时刻，链接到期后失效；可带 `?w=`、`?format=` 等处理参数。私有开关每变一次，此前签发的链接全部失效：要在到期前收回已发出的链接，把图片改回公开再设为私有即可（改回公开期间公开链接可访问）。公开图返回 409（`image_not_private`），普通用户操作他人的图返回 404。
          */
         post: operations["signImageURL"];
         delete?: never;
@@ -1574,6 +1594,8 @@ export interface components {
             private?: boolean;
             /** @description 仅私有图使用：响应里签名链接的有效秒数，规则同表单上传的 `signed_ttl` */
             signed_ttl?: number | string;
+            /** @description 挂在这张图上的标签。标签名去首尾空白后 1 到 32 个字符，不含控制字符，最多 20 个；标签挂在图片属主名下 */
+            tags?: string[];
         };
         LoginRequest: {
             /** @description 登录名 */
@@ -2296,6 +2318,28 @@ export interface components {
         BatchDeleteRequest: {
             /** @description 待删除的短 ID */
             ids: string[];
+        };
+        /** @description 批量修改的项；除 `ids` 外至少带一项修改，未带的项保持不变 */
+        BatchPatchRequest: {
+            /** @description 待修改的图片短 ID */
+            ids: string[];
+            /**
+             * Format: int64
+             * @description 大于 0 时，从现在起按该时长重新计算到期时刻；0 表示改为永久
+             */
+            ttl_hours?: number;
+            /** @description 设置或取消冷图清理豁免，仅管理员。设置与取消都会清除待清理标记，取消后由下一轮扫描重新判定 */
+            cleanup_exempt?: boolean;
+            /** @description 设为私有或改回公开。私有开关每变一次，此前签发的签名链接全部失效；改回公开后原来的公开链接可用 */
+            private?: boolean;
+        };
+        BatchPatchResult: {
+            /** @description 成功修改张数 */
+            updated: number;
+            /** @description 失败明细；全部成功时为空数组 */
+            failed: (components["schemas"]["Error"] & {
+                id: string;
+            })[];
         };
         BatchTagsRequest: {
             ids: string[];
@@ -3179,6 +3223,8 @@ export interface components {
                     private?: "true" | "false";
                     /** @description 仅私有图使用：响应里签名链接的有效秒数，1 到 31536000（365 天）的整数；缺省为 86400（24 小时） */
                     signed_ttl?: string;
+                    /** @description 挂在这张图上的标签，可重复传入多个 `tags` 表单字段。标签名去首尾空白后 1 到 32 个字符，不含控制字符，最多 20 个；标签挂在图片属主名下 */
+                    tags?: string[];
                 };
             };
         };
@@ -3733,7 +3779,7 @@ export interface operations {
                 page?: components["parameters"]["page"];
                 /** @description 每页条数；缺省 20，上限 100 */
                 page_size?: components["parameters"]["pageSize"];
-                /** @description 文件名关键词 */
+                /** @description 短 ID 或文件名关键词 */
                 search?: string;
                 /** @description 只看指定用户的图；仅管理员生效 */
                 user_id?: string;
@@ -3745,8 +3791,12 @@ export interface operations {
                 until?: components["parameters"]["until"];
                 /** @description 只能为 `1`，表示只看已清理豁免的图 */
                 exempt?: 1;
+                /** @description 按私有状态过滤：`true` 只看私有图，`false` 只看公开图；缺省不限 */
+                private?: boolean;
                 /** @description 只看带这个标签的图，按标签名精确匹配；管理员能看到所有用户里带这个标签的图 */
                 tag?: string;
+                /** @description 排序维度：缺省为 `created_at`（最新上传优先）；`size` 按文件从大到小；`access_count` 按公开访问次数从多到少；`expire_at` 按即将到期优先（永久图排在后面） */
+                sort?: "created_at" | "size" | "access_count" | "expire_at";
             };
             header?: never;
             path?: never;
@@ -3800,6 +3850,37 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    batchPatchImages: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description 登录或 `GET /api/admin/me` 响应里的 `csrf_token`；缺失或不匹配返回 403 */
+                "X-CSRF-Token": components["parameters"]["csrfToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description 逐张结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchPatchResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     batchTagImages: {
         parameters: {
             query?: never;
@@ -3833,7 +3914,10 @@ export interface operations {
     };
     listTags: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 只看指定用户正在使用的标签；仅管理员生效 */
+                user_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
