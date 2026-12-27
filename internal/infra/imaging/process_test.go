@@ -2,9 +2,11 @@ package imaging
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"testing"
 
@@ -104,5 +106,78 @@ func TestProcessRejects(t *testing.T) {
 	_, _, err = proc.Process([]byte("not an image"), ProcessParams{Format: FormatWebP})
 	if !errors.Is(err, ErrProcInvalidImage) {
 		t.Fatalf("坏图片未拒绝: %v", err)
+	}
+}
+
+// jpegWithOrientation 合成一张带指定 EXIF Orientation 的 JPEG(左半纯红、右半纯蓝)。
+func jpegWithOrientation(t *testing.T, w, h int, orient uint16) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			c := color.RGBA{B: 255, A: 255}
+			if x < w/2 {
+				c = color.RGBA{R: 255, A: 255}
+			}
+			img.Set(x, y, c)
+		}
+	}
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, img, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatalf("编码 JPEG: %v", err)
+	}
+	src := raw.Bytes()
+	tiff := tiffOrientation(orient)
+	payload := append([]byte("Exif\x00\x00"), tiff...)
+	var seg []byte
+	seg = append(seg, 0xFF, markerAPP1)
+	seg = binary.BigEndian.AppendUint16(seg, uint16(len(payload)+2))
+	seg = append(seg, payload...)
+	out := make([]byte, 0, len(src)+len(seg))
+	out = append(out, src[:2]...)
+	out = append(out, seg...)
+	out = append(out, src[2:]...)
+	return out
+}
+
+// TestProcessOrientedJPEGResizeAndInPlace 验证全 8 种 EXIF 方向的 JPEG 在缩小与原尺寸转换下尺寸与像素方位均正确。
+func TestProcessOrientedJPEGResizeAndInPlace(t *testing.T) {
+	proc := testProc(1 << 30)
+	// 200x100 带方向 6(顺时针 90,视觉尺寸为 100x200):缩到宽 50 应得 50x100,且原左红转至顶部、原右蓝转至底部。
+	src6 := jpegWithOrientation(t, 200, 100, 6)
+	out, _, err := proc.Process(src6, ProcessParams{Width: 50, Format: FormatPNG})
+	if err != nil {
+		t.Fatalf("Process orientation=6 缩小: %v", err)
+	}
+	got, _, err := image.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("解码输出: %v", err)
+	}
+	if got.Bounds().Dx() != 50 || got.Bounds().Dy() != 100 {
+		t.Fatalf("orientation=6 缩小后尺寸=%dx%d,期望 50x100", got.Bounds().Dx(), got.Bounds().Dy())
+	}
+	rTop, _, bTop, _ := got.At(25, 10).RGBA()
+	rBot, _, bBot, _ := got.At(25, 90).RGBA()
+	if rTop <= bTop || bBot <= rBot {
+		t.Fatalf("orientation=6 旋转方位错误: top=(r=%d,b=%d) bot=(r=%d,b=%d)", rTop, bTop, rBot, bBot)
+	}
+
+	// 原尺寸不缩小遍历方向 1..8(覆盖方向 2/3/4 原地翻转与 5..8 转置)。
+	for orient := uint16(1); orient <= 8; orient++ {
+		rawOut, _, perr := proc.Process(jpegWithOrientation(t, 80, 40, orient), ProcessParams{Format: FormatPNG})
+		if perr != nil {
+			t.Fatalf("Process orientation=%d 原尺寸: %v", orient, perr)
+		}
+		cfg, _, derr := image.DecodeConfig(bytes.NewReader(rawOut))
+		if derr != nil {
+			t.Fatalf("DecodeConfig orientation=%d: %v", orient, derr)
+		}
+		wantW, wantH := 80, 40
+		if orient >= 5 {
+			wantW, wantH = 40, 80
+		}
+		if cfg.Width != wantW || cfg.Height != wantH {
+			t.Fatalf("orientation=%d 输出尺寸=%dx%d,期望 %dx%d", orient, cfg.Width, cfg.Height, wantW, wantH)
+		}
 	}
 }

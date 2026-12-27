@@ -98,26 +98,66 @@ func readOrientation(tiff []byte) int {
 	return orientationNormal
 }
 
-// applyOrientation 按 EXIF 方向把图像旋转/翻转到视觉正确姿态;正常方向原样返回。
-// @Description: 处理链路在缩放前调用,使目标宽度作用于视觉呈现方向;方向 5–8 交换宽高。
-// 先把源图统一成 RGBA(draw 对 YCbCr 等解码器输出格式有快速路径),再按字节搬运像素;
-// 逐像素 At/Set 要经接口与 color 转换,慢一个数量级。输入受像素预算闸约束,开销可控。
+// transposed 判断 EXIF 方向是否交换宽高(方向 5–8 含对角线转置)。
+// @param o EXIF 方向值
+// @return 交换宽高为 true
+func transposed(o int) bool {
+	return o >= 5 && o <= 8
+}
+
+// applyOrientation 按 EXIF 方向把图像旋转或翻转到视觉正确姿态;正常方向原样返回。
+// @Description: 先统一成连续的 RGBA 缓冲,再按字节搬运像素,避免逐像素接口调用与颜色转换。
 // @param src 源图像
 // @param o EXIF 方向值[1,8]
-// @return 姿态校正后的 RGBA 图像;o 为正常方向时返回原图
+// @return 姿态校正后的图像;o 为正常方向时返回原图
 func applyOrientation(src image.Image, o int) image.Image {
 	if o <= orientationNormal || o > 8 {
 		return src
 	}
 	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
 	rgba, ok := src.(*image.RGBA)
 	if !ok {
-		rgba = image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.Draw(rgba, rgba.Rect, src, b.Min, draw.Src)
+		owned := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		draw.Draw(owned, owned.Rect, src, b.Min, draw.Src)
+		return orientOwnedRGBA(owned, o)
 	}
+	return copyOrientedRGBA(rgba, o)
+}
+
+// orientOwnedRGBA 对调用方独占所有权的原点对齐 RGBA 缓冲施加 EXIF 方向变换。
+// @Description: 方向 2–4 不改变宽高,直接在原缓冲上原地翻转像素,省去第二份全尺寸 RGBA 分配;
+// 方向 5–8 交换宽高,分配目标缓冲搬运像素。
+// @param src 调用方独占的 RGBA 图像,Rect.Min 须为 (0,0)
+// @param o EXIF 方向值[1,8]
+// @return 姿态校正后的 RGBA 图像
+func orientOwnedRGBA(src *image.RGBA, o int) *image.RGBA {
+	if o <= orientationNormal || o > 8 {
+		return src
+	}
+	switch o {
+	case 2:
+		flipHorizontalInPlace(src)
+		return src
+	case 3:
+		rotate180InPlace(src)
+		return src
+	case 4:
+		flipVerticalInPlace(src)
+		return src
+	default:
+		return copyOrientedRGBA(src, o)
+	}
+}
+
+// copyOrientedRGBA 将 RGBA 源图按方向 o 搬运到新分配的目标 RGBA 缓冲。
+// @param src 源 RGBA 图像
+// @param o EXIF 方向值[2,8]
+// @return 新分配的校正后 RGBA 图像
+func copyOrientedRGBA(src *image.RGBA, o int) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
 	dw, dh := w, h
-	if o >= 5 { // 5–8 为含转置的方向,输出宽高互换
+	if transposed(o) {
 		dw, dh = h, w
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
@@ -125,11 +165,49 @@ func applyOrientation(src image.Image, o int) image.Image {
 		row := dst.Pix[dy*dst.Stride : dy*dst.Stride+dw*4]
 		for dx := range dw {
 			sx, sy := srcCoord(o, dx, dy, w, h)
-			si := rgba.PixOffset(rgba.Rect.Min.X+sx, rgba.Rect.Min.Y+sy)
-			copy(row[dx*4:dx*4+4], rgba.Pix[si:si+4])
+			si := src.PixOffset(b.Min.X+sx, b.Min.Y+sy)
+			copy(row[dx*4:dx*4+4], src.Pix[si:si+4])
 		}
 	}
 	return dst
+}
+
+// flipHorizontalInPlace 在原点对齐的 RGBA 缓冲上原地水平镜像(方向 2)。
+// @param img 待翻转图像
+func flipHorizontalInPlace(img *image.RGBA) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	var tmp [4]byte
+	for y := range h {
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		for l, r := 0, w-1; l < r; l, r = l+1, r-1 {
+			li, ri := l*4, r*4
+			copy(tmp[:], row[li:li+4])
+			copy(row[li:li+4], row[ri:ri+4])
+			copy(row[ri:ri+4], tmp[:])
+		}
+	}
+}
+
+// flipVerticalInPlace 在原点对齐的 RGBA 缓冲上原地垂直镜像(方向 4)。
+// @param img 待翻转图像
+func flipVerticalInPlace(img *image.RGBA) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	rowBytes := w * 4
+	tmp := make([]byte, rowBytes)
+	for top, bot := 0, h-1; top < bot; top, bot = top+1, bot-1 {
+		topRow := img.Pix[top*img.Stride : top*img.Stride+rowBytes]
+		botRow := img.Pix[bot*img.Stride : bot*img.Stride+rowBytes]
+		copy(tmp, topRow)
+		copy(topRow, botRow)
+		copy(botRow, tmp)
+	}
+}
+
+// rotate180InPlace 在原点对齐的 RGBA 缓冲上原地旋转 180 度(方向 3,等价于水平加垂直翻转)。
+// @param img 待旋转图像
+func rotate180InPlace(img *image.RGBA) {
+	flipVerticalInPlace(img)
+	flipHorizontalInPlace(img)
 }
 
 // srcCoord 给定目标坐标,返回 EXIF 方向 o 下对应的源坐标(源尺寸 w×h)。

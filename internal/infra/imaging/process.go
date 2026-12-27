@@ -58,7 +58,8 @@ type ProcessParams struct {
 }
 
 // Process 将源图字节按参数等比缩放并重编码为目标格式。
-// @Description: 先读图头做像素预算闸,再 decode→按需缩小(保持宽高比,CatmullRom)→按配置质量档编码。全程纯 Go,CGO-free。
+// @Description: 先读图头做像素预算闸,再解码、按视觉方向计算目标尺寸后先缩小再旋转校正(避免大图旋转分配全尺寸
+// 双缓冲),最后按配置质量档编码。全程纯 Go,CGO-free。
 // @param src 源图完整字节(任意受支持格式)
 // @param p 处理参数(宽度档 + 目标格式)
 // @return 编码后字节
@@ -74,24 +75,53 @@ func (proc *Processor) Process(src []byte, p ProcessParams) ([]byte, string, err
 		return nil, "", ErrProcTooManyPixels
 	}
 
-	img, format, err := image.Decode(bytes.NewReader(src))
+	raw, format, err := image.Decode(bytes.NewReader(src))
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", ErrProcInvalidImage, err)
 	}
-	// JPEG 按 EXIF 方向校正到视觉正确姿态,使目标宽度作用于呈现方向;标准库解码器不自动处理方向。
+	orient := orientationNormal
 	if format == "jpeg" {
-		img = applyOrientation(img, jpegOrientation(src))
+		orient = jpegOrientation(src)
 	}
-	// 缩放判据用校正后的实际宽(方向 5–8 会交换宽高),而非解码头的原始宽。
-	srcWidth := img.Bounds().Dx()
-	if p.Width > 0 && p.Width < srcWidth {
-		img = resizeToWidth(img, p.Width) // 缩放输出即 RGBA
-	} else {
-		img = toRGBA(img) // 不缩放时也归一化,规避编码器对非连续布局的损坏
-	}
+	img := prepareRGBA(raw, orient, p.Width)
+	return proc.encode(img, p.Format)
+}
 
+// prepareRGBA 按视觉方向与目标宽度将解码图像转换为最终姿态的 RGBA 图像。
+// @Description: 需要缩小时直接在原始解码布局(如 YCbCr)上按旋转前的对应宽高做 CatmullRom 缩小,再对小图旋转,
+// 省去全尺寸 RGBA 转换与旋转缓冲;不缩小时转换成独占 RGBA 后施加方向校正(方向 2–4 原地翻转)。
+// @param src 解码器产出的原始图像
+// @param orient EXIF 方向值[1,8]
+// @param targetWidth 目标视觉宽度;<=0 或 >= 视觉宽度表示不缩放
+// @return 姿态校正且尺寸就绪的 RGBA 图像
+func prepareRGBA(src image.Image, orient, targetWidth int) *image.RGBA {
+	b := src.Bounds()
+	visW, visH := b.Dx(), b.Dy()
+	if transposed(orient) {
+		visW, visH = visH, visW
+	}
+	if targetWidth > 0 && targetWidth < visW {
+		visOutH := max(1, visH*targetWidth/visW)
+		preW, preH := targetWidth, visOutH
+		if transposed(orient) {
+			preW, preH = visOutH, targetWidth
+		}
+		scaled := scaleRect(src, preW, preH)
+		return orientOwnedRGBA(scaled, orient)
+	}
+	return orientOwnedRGBA(ownedRGBA(src), orient)
+}
+
+// encode 将就绪的 RGBA 图像编码为目标格式字节。
+// @param img RGBA 图像
+// @param format 目标格式
+// @return 编码后字节
+// @return 目标 MIME
+// @return 错误
+func (proc *Processor) encode(img *image.RGBA, format string) ([]byte, string, error) {
 	var buf bytes.Buffer
-	switch p.Format {
+	var err error
+	switch format {
 	case FormatWebP:
 		err = webp.Encode(&buf, img, webp.Options{Quality: proc.set.QualityWebP, Method: proc.set.WebPMethod})
 	case FormatJPEG:
@@ -103,34 +133,29 @@ func (proc *Processor) Process(src []byte, p ProcessParams) ([]byte, string, err
 		return nil, "", ErrBadFormat
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("编码 %s: %w", p.Format, err)
+		return nil, "", fmt.Errorf("编码 %s: %w", format, err)
 	}
-	return buf.Bytes(), mimeForFormat(p.Format), nil
+	return buf.Bytes(), mimeForFormat(format), nil
 }
 
-// resizeToWidth 等比缩放到目标宽度(仅缩小),用 CatmullRom 保留清晰度。
-// @Description: 高度按宽高比整数换算,可能差一像素,视觉无感;结果为 RGBA。
+// scaleRect 将源图用 CatmullRom 缩放到指定宽高的新 RGBA 缓冲。
 // @param src 源图像
-// @param width 目标宽度像素
-// @return 缩放后图像
-func resizeToWidth(src image.Image, width int) image.Image {
-	b := src.Bounds()
-	height := b.Dy() * width / b.Dx()
-	if height < 1 {
-		height = 1
-	}
+// @param width 目标宽(像素,>=1)
+// @param height 目标高(像素,>=1)
+// @return 缩放后的 RGBA 图像
+func scaleRect(src image.Image, width, height int) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Over, nil)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
 	return dst
 }
 
-// toRGBA 将任意图像归一化为 *image.RGBA;已是 RGBA 则原样返回。
-// @Description: 编码器对非连续 NYCbCrA 布局的图像会产出损坏字节,统一转 RGBA 从源头规避,
-// 并让编码路径只面对单一像素布局。
-// @param src 源图像
-// @return RGBA 图像
-func toRGBA(src image.Image) *image.RGBA {
-	if rgba, ok := src.(*image.RGBA); ok {
+// ownedRGBA 返回一份调用方独占且原点位于 (0,0) 的 *image.RGBA。
+// @Description: 编码器对非连续 NYCbCrA 布局会产出损坏字节,统一转 RGBA 从源头规避;
+// 解码器已返回原点对齐的 *image.RGBA 时直接复用。
+// @param src 解码器产出的源图像
+// @return 原点对齐的独占 RGBA 图像
+func ownedRGBA(src image.Image) *image.RGBA {
+	if rgba, ok := src.(*image.RGBA); ok && rgba.Rect.Min == (image.Point{}) {
 		return rgba
 	}
 	b := src.Bounds()
