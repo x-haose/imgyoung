@@ -1,4 +1,5 @@
-# 发布流水线:推送 v* 标签时,goreleaser 构建六平台二进制与 Docker Hub、GHCR 的多架构镜像,并创建 GitHub Release。
+# 发布流水线:推送 v* 标签时,先并行通过代码、测试与文档站构建门禁,再由 goreleaser 构建六平台二进制与
+# Docker Hub、GHCR 的多架构镜像并创建 GitHub Release。
 name: release
 
 on:
@@ -7,16 +8,81 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   CGO_ENABLED: "0"
   GOFLAGS: -tags=nodynamic
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Web
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm build
+      - name: Generated files are fresh
+        run: git diff --exit-code
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.14.0
+      - name: Tidy
+        run: go mod tidy -diff
+      - name: Shellcheck
+        run: shellcheck -s sh install.sh
+      - name: Test
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...
+
+  verify-docs:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: docs/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+      - uses: actions/cache@v6
+        with:
+          path: docs/.next/cache
+          key: docs-next-${{ hashFiles('docs/pnpm-lock.yaml') }}-${{ hashFiles('docs/**/*.ts', 'docs/**/*.tsx', 'docs/**/*.mdx', 'docs/**/*.css', 'docs/content/docs/**/*.json', 'api/openapi.yaml', 'deploy/**', 'store/**') }}
+          restore-keys: docs-next-${{ hashFiles('docs/pnpm-lock.yaml') }}-
+      - name: Docs
+        working-directory: docs
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm build
+
+  release:
+    needs: [verify, verify-docs]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:

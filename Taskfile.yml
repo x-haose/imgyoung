@@ -51,6 +51,13 @@ tasks:
       - pnpm install --frozen-lockfile
       - pnpm dev
 
+  docs:build:
+    desc: 构建文档站(校验 MDX、接口参考页与站内链接锚点)
+    dir: docs
+    cmds:
+      - pnpm install --frozen-lockfile
+      - pnpm build
+
   generate:
     desc: 重新生成 sqlc 查询代码
     cmds:

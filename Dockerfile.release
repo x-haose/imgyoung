@@ -12,4 +12,5 @@ COPY --from=prep --chown=nonroot:nonroot /out/data /data
 ENV IMGYOUNG_DATA_DIR=/data
 VOLUME ["/data"]
 EXPOSE 8721
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/imgyoung", "-healthcheck"]
 ENTRYPOINT ["/imgyoung"]

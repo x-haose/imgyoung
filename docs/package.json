@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "postinstall": "fumadocs-mdx",
-    "lint": "next typegen && tsc --noEmit && prettier --check .",
+    "lint": "fumadocs-mdx && next typegen && tsc --noEmit && prettier --check .",
     "format": "prettier --write ."
   },
   "dependencies": {

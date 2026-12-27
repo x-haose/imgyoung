@@ -72,7 +72,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: docs/.next/cache
-          key: docs-next-${{ hashFiles('docs/pnpm-lock.yaml') }}-${{ hashFiles('docs/**/*.ts', 'docs/**/*.tsx', 'docs/**/*.mdx', 'docs/**/*.css', 'api/openapi.yaml') }}
+          key: docs-next-${{ hashFiles('docs/pnpm-lock.yaml') }}-${{ hashFiles('docs/**/*.ts', 'docs/**/*.tsx', 'docs/**/*.mdx', 'docs/**/*.css', 'docs/content/docs/**/*.json', 'api/openapi.yaml', 'deploy/**', 'store/**') }}
           restore-keys: docs-next-${{ hashFiles('docs/pnpm-lock.yaml') }}-
       - name: Docs
         working-directory: docs
